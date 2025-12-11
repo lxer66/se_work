@@ -1,0 +1,141 @@
+import requests
+import time
+import asyncio
+
+
+test_case_steps = [
+    # step 1:
+    ("101", "power_on"),
+
+    # step 2:
+    [
+        ("101", "set_temp", 24),
+        ("102", "power_on"),
+    ],
+    # step3:
+    ("103", "power_on"),
+    # step4:
+    [
+        ("102", "set_temp", 25),
+        ("104", "power_on"),
+        ("105", "power_on")
+    ],
+    # step5:
+    [
+        ("103", "set_temp", 28),# 27->28
+        ("105", "set_wind_speed", "high")
+    ],
+    # step6:
+    ("101", "set_wind_speed", "high"),
+    # step7:
+    [],
+    # step8:
+    ("105", "set_temp", 24),
+    # step9:
+    [],
+    # step10:
+    [
+        ("101", "set_temp", 22),# 28->22
+        ("104", "set_temp", 21),# 28->21
+        ("104", "set_wind_speed", "high")
+    ],
+    # step11:
+    [],
+    # step12:
+    ("105", "set_wind_speed", "medium"),
+    # step13:
+    ("102", "set_wind_speed", "high"),
+    # step14:
+    [],
+    # step15:
+    [
+        ("101", "power_off"),
+        ("103", "set_wind_speed", "low")
+    ],
+    # step16:
+    [],
+    # step17:
+    ("105", "power_off"),
+    # step18:
+    ("103", "set_wind_speed", "high"),
+    # step19:
+    [
+        ("101", "power_on"),
+        ("104", "set_temp", 25),
+        ("104", "set_wind_speed", "medium")
+    ],
+    # step20:
+    [],
+    # step21:
+    [
+        ("102", "set_temp", 26),# 27->26
+        ("102", "set_wind_speed", "medium"),
+        ("105", "power_on")
+    ],
+    # step22:
+    [],
+    # step23:
+    [],
+    # step24:
+    [],
+    # step25:
+    [
+        ("101", "power_off"),
+        ("103", "power_off"),
+        ("105", "power_off")
+    ],
+    # step26:
+    [
+        ("102", "power_off"),
+        ("104", "power_off")
+    ]
+]
+
+
+async def execute_test_step(room_id, operation, *params):
+    last_digit = int(room_id[-1]) - 1  # 获取最后一位，转换为整数，减一
+    name = 'test' + str(last_digit)
+    # 根据操作类型执行相应的空调控制方法
+    if operation == "power_on":
+        requests.get(f'http://127.0.0.1:8000/opt/power_on/{name}')
+
+    elif operation == "set_temp":
+        # 确保提供了温度参数
+        if params:
+            requests.get(f'http://127.0.0.1:8000/opt/set_temp/{name}/{params[0]}')
+
+    elif operation == "set_wind_speed":
+        # 确保提供了风速参数
+        if params:
+            requests.get(f'http://127.0.0.1:8000/opt/set_wind_speed/{name}/{params[0]}')
+
+    elif operation == "power_off":
+        requests.get(f'http://127.0.0.1:8000/opt/power_off/{name}')
+
+    else:  # 如果是空的操作
+        print("No operation")
+    print(f"Executed {operation} on room {room_id} with params {params}")
+
+
+async def run_test_cases():
+    step = 0  # 当前步骤
+    max_steps = len(test_case_steps)  # 测试用例的步骤总数
+    while step < max_steps:
+        current_step = test_case_steps[step]
+        if current_step is not None:
+            if isinstance(current_step, list):  # 如果当前步骤是一个列表，遍历执行所有操作
+                for sub_step in current_step:
+                    room_id, operation, *params = sub_step
+                    await execute_test_step(room_id, operation, *params)
+            else:  # 如果当前步骤只有一个操作，直接执行
+                room_id, operation, *params = current_step
+                await execute_test_step(room_id, operation, *params)
+        step += 1
+        time.sleep(10)  # 等待10秒
+
+
+if __name__ == '__main__':
+    for index in range(5):
+        name = "test" + str(index)
+        requests.get(f'http://127.0.0.1:8000/login/{name}/warm')  # 传递 mode 参数
+    asyncio.run(run_test_cases())

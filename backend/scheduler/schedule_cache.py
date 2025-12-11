@@ -1,0 +1,83 @@
+import threading
+import datetime
+
+from scheduler.schedule_struct import Schedule_cache_item
+
+
+class ScheduleCache:
+    """
+    作为缓存，使用Schedule_cache_item对象。避免前端的请求导致对数据库的直接访问。
+    """
+
+    def __init__(self):
+        self.served_clients = {}
+        self.lock = threading.Lock()
+
+    def add_client(self, room_number_str, user_name, temperature, check_in_time):
+        with self.lock:
+            if room_number_str not in self.served_clients:
+                item = Schedule_cache_item(
+                    room_number=room_number_str,
+                    user_name=user_name,
+                    temperature=str(temperature),
+                    check_in_time=check_in_time
+                )
+                self.served_clients[user_name] = item
+                return True
+            else:
+                return False
+
+    def has_client(self, user_name) -> bool:
+        with self.lock:
+            return user_name in self.served_clients.keys()
+
+    def update_temperature(self, user_name, temperature):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].temperature = str(temperature)
+            else:
+                return "当前客户不存在"
+
+    def update_speed(self, user_name, speed):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].speed = speed
+            else:
+                return "当前客户不存在"
+
+    def update_current_bill(self, user_name, current_bill):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].current_bill = current_bill
+            else:
+                return "当前客户不存在"
+
+    def update_AC_bill(self, user_name, AC_bill):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].AC_bill = AC_bill
+            else:
+                return "当前客户不存在"
+
+    def update_Accommodation_bill(self, user_name, Accommodation_bill):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].Accommodation_bill = Accommodation_bill
+            else:
+                return "当前客户不存在"
+
+    def update_check_out_time(self, user_name, check_out_time: datetime.datetime):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].check_out_time = check_out_time
+            else:
+                return "当前客户不存在"
+
+    def update_usage_duration(self, user_name, usage_duration: datetime.timedelta):
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].usage_duration = usage_duration
+            else:
+                return "当前客户不存在"
+
+

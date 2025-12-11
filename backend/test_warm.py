@@ -118,6 +118,13 @@ async def execute_test_step(room_id, operation, *params):
 
 
 async def run_test_cases():
+    # 开始记录
+    requests.get('http://127.0.0.1:8000/start_recording')
+    print("已开始记录时间步")
+    
+    # 等待1秒，确保不会记录到开始前的时间步
+    time.sleep(1)
+    
     step = 0  # 当前步骤
     max_steps = len(test_case_steps)  # 测试用例的步骤总数
     while step < max_steps:
@@ -132,6 +139,17 @@ async def run_test_cases():
                 await execute_test_step(room_id, operation, *params)
         step += 1
         time.sleep(10)  # 等待10秒
+    
+    # 等待10秒，让最后一个操作的效果被记录
+    time.sleep(10)
+    
+    # 停止记录
+    requests.get('http://127.0.0.1:8000/stop_recording')
+    print("已停止记录时间步")
+    
+    # 导出Excel
+    requests.get('http://127.0.0.1:8000/export_schedule_records')
+    print("已导出调度记录")
 
 
 if __name__ == '__main__':

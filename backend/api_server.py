@@ -24,8 +24,11 @@ from scheduler import (
     add_task_to_queue,
     stop_event,
     schedule_items_dict,
-    schedule_cache
+    schedule_cache,
+    start_recording,
+    stop_recording
 )
+from scheduler.schedule_thread import export_step_records_to_excel, last_target_temp, last_speed
 
 
 @asynccontextmanager
@@ -221,23 +224,38 @@ async def turn_on(name):
                 op_type='on',
                 op_value=mode
             )
+            
+            # 检查是否有保存的风速，如果有则使用，否则使用默认值
+            room_number_str = str(room_number)
+            if room_number_str in last_speed and last_speed[room_number_str]:
+                # 使用上次保存的风速
+                speed_value = last_speed[room_number_str]
+            else:
+                # 使用默认风速
+                speed_value = 'medium'
+            
             schedule_task_speed = ScheduleTask(
                 room_number=room_number,
                 op_type='speed',
-                op_value='medium'
+                op_value=speed_value
             )
-            if mode == 'cold':
-                schedule_task_temp = ScheduleTask(
-                    room_number=room_number,
-                    op_type='temperature',
-                    op_value='25'
-                )
+            
+            # 检查是否有保存的目标温度，如果有则使用，否则使用默认值
+            if room_number_str in last_target_temp and last_target_temp[room_number_str]:
+                # 使用上次保存的温度
+                target_temp = last_target_temp[room_number_str]
             else:
-                schedule_task_temp = ScheduleTask(
-                    room_number=room_number,
-                    op_type='temperature',
-                    op_value='23'
-                )
+                # 使用默认温度
+                if mode == 'cold':
+                    target_temp = '25'
+                else:
+                    target_temp = '23'
+            
+            schedule_task_temp = ScheduleTask(
+                room_number=room_number,
+                op_type='temperature',
+                op_value=target_temp
+            )
 
             add_task_to_queue(schedule_task_turn_on)
             add_task_to_queue(schedule_task_speed)
@@ -591,6 +609,40 @@ async def guest_logout(name):
     except Exception as e:
         logger.error(f"Checkout failed: {e}")
         return {"status": 500, "message": "Checkout failed."}
+
+
+@app.get("/export_schedule_records")
+async def export_schedule_records():
+    """
+    导出调度记录到Excel文件
+    :return:
+    """
+    try:
+        export_step_records_to_excel('schedule_records.xlsx')
+        return {"status": "success", "message": "调度记录已导出到 schedule_records.xlsx"}
+    except Exception as e:
+        logger.error(f"Export schedule records failed: {e}")
+        return {"status": "error", "message": f"导出失败: {str(e)}"}
+
+
+@app.get("/start_recording")
+async def start_recording_endpoint():
+    """
+    开始记录时间步
+    :return:
+    """
+    start_recording()
+    return {"status": "success", "message": "已开始记录"}
+
+
+@app.get("/stop_recording")
+async def stop_recording_endpoint():
+    """
+    停止记录时间步
+    :return:
+    """
+    stop_recording()
+    return {"status": "success", "message": "已停止记录"}
 
 
 if __name__ == '__main__':

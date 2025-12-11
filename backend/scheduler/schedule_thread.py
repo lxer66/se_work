@@ -6,6 +6,7 @@ import threading
 from decimal import Decimal
 from tortoise.functions import Sum
 from loguru import logger
+import pandas as pd
 
 from scheduler.schedule_struct import (
     ScheduleItem,
@@ -120,6 +121,9 @@ last_step_time: datetime.datetime = None
 cold_limit = [18, 28]   # 制冷上下限
 warm_limit = [18, 25]   # 制热上下限
 init_temp = {}   # 房间内初始温度列表
+last_target_temp = {}  # 保存每个房间上次设置的目标温度
+last_speed = {}  # 保存每个房间上次设置的风速
+accumulated_bill = {}  # 保存每个房间的累积费用（不随关机清零）
 
 mapping_dict = {'low': 1, 'medium': 2, 'high': 3}    # 风速优先级比较字典
 bill_rate = {'low': 0.33, 'medium': 0.5, 'high': 1}  # 风速费率字典
@@ -131,6 +135,11 @@ time_slot = 15   # 时间片轮转调度中的等待时间，只要大于，小�
 
 scheduler = schedule()  # 调度器实例
 schedule_cache = ScheduleCache()  # 缓存实例
+
+# 时间步记录列表
+step_records = []  # 用于记录每个时间步的状态
+current_step = 0  # 当前时间步计数器
+is_recording = False  # 是否正在记录的标志
 
 
 def add_task_to_queue(task: ScheduleTask):
@@ -238,6 +247,20 @@ async def handle_task_queue():
                                             request_time=datetime.datetime.now().replace(microsecond=0)
                                             )
                         schedule_items_dict[str(room_number)] = item
+                        
+                        # 如果之前设置过目标温度，恢复上次的温度
+                        if room_number in last_target_temp:
+                            item.target_temp = last_target_temp[room_number]
+                        
+                        # 如果之前设置过风速，恢复上次的风速
+                        if room_number in last_speed:
+                            item.now_speed = last_speed[room_number]
+                        
+                        # 恢复累积费用（如果有）
+                        if room_number in accumulated_bill:
+                            item.current_bill = accumulated_bill[room_number]
+                        else:
+                            accumulated_bill[room_number] = 0.0
 
                     # 对于初次开机的空调，记录其当前室温为初始温度
                     user = await User.filter(room_number=room_number).first()
@@ -280,6 +303,9 @@ async def handle_task_queue():
                         else:
                             # 对于早已开机的空调，直接修改服务对象的值
                             schedule_items_dict[str(room_number)].target_temp = target_temp
+                        
+                        # 保存目标温度，以便关机后再开机时使用
+                        last_target_temp[room_number] = target_temp
                     else:
                         logger.error("AC未打开，请先开空调")
 
@@ -316,6 +342,9 @@ async def handle_task_queue():
                                 schedule_items_dict[str(room_number)].now_speed = op_value
 
                         await Room.filter(room_number=room_number).update(speed=op_value)
+                        
+                        # 保存风速，以便关机后再开机时使用
+                        last_speed[room_number] = op_value
 
                     else:
                         logger.error("AC未打开，请先开空调")
@@ -367,8 +396,16 @@ async def handle_task_queue():
 
                     await summarize_bill(int(room_number), user.name)
 
-                    # 从服务对象字典中删去该对象
+                    # 从服务对象字典中删去该对象前，保存目标温度、风速和累积费用
                     if room_number in schedule_items_dict:
+                        # 保存目标温度，以便下次开机时恢复
+                        if schedule_items_dict[room_number].target_temp:
+                            last_target_temp[room_number] = schedule_items_dict[room_number].target_temp
+                        # 保存风速，以便下次开机时恢复
+                        if schedule_items_dict[room_number].now_speed:
+                            last_speed[room_number] = schedule_items_dict[room_number].now_speed
+                        # 保存累积费用，不清零
+                        accumulated_bill[room_number] = schedule_items_dict[room_number].current_bill
                         del schedule_items_dict[room_number]
 
                 case _:
@@ -405,29 +442,59 @@ async def change_room_temperature():
         speed = item.now_speed
         delta_temp = temp_change_rate.get(speed, 0.5)  # 默认中风速率
         
-        # 对于服务中的对象，其室温向目标温度靠近；若达到目标温度，创建详单，设空调状态为free，从服务队列中移除
+        # 对于服务中的对象，其室温向目标温度靠近
         if item.state == "running":
-            if list(schedule_items_dict.values())[0].mode == "cold":
-                item.current_temp = str(float(item.current_temp) - delta_temp)
-                await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(float(item.current_temp)))
-
-                if float(str(item.current_temp)) <= float(str(item.target_temp)):
-                    scheduler.serving_queue.remove(item.room_number)
+            if item.mode == "cold":
+                new_temp = float(item.current_temp) - delta_temp
+                
+                # 如果新温度小于或等于目标温度
+                if new_temp <= float(item.target_temp):
+                    # 设置为目标温度
+                    item.current_temp = item.target_temp
+                    await Room.filter(room_number=int(item.room_number)).update(
+                        temperature=item.target_temp)
+                    
+                    # 从服务队列中移除
+                    if item.room_number in scheduler.serving_queue:
+                        scheduler.serving_queue.remove(item.room_number)
+                    
+                    # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
                     await add_record(item, "reach_target_temperature")
+                    
+                    # 设置为free状态，等待回温1度后再次开机
                     item.state = "free"
+                else:
+                    # 正常降温
+                    item.current_temp = str(new_temp)
+                    await Room.filter(room_number=int(item.room_number)).update(
+                        temperature="{:.2f}".format(new_temp))
 
-            elif list(schedule_items_dict.values())[0].mode == "warm":
-                item.current_temp = str(float(item.current_temp) + delta_temp)
-                await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(float(item.current_temp)))
-
-                if float(str(item.current_temp)) >= float(str(item.target_temp)):
-                    scheduler.serving_queue.remove(item.room_number)
+            elif item.mode == "warm":
+                new_temp = float(item.current_temp) + delta_temp
+                
+                # 如果新温度大于或等于目标温度
+                if new_temp >= float(item.target_temp):
+                    # 设置为目标温度
+                    item.current_temp = item.target_temp
+                    await Room.filter(room_number=int(item.room_number)).update(
+                        temperature=item.target_temp)
+                    
+                    # 从服务队列中移除
+                    if item.room_number in scheduler.serving_queue:
+                        scheduler.serving_queue.remove(item.room_number)
+                    
+                    # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
                     await add_record(item, "reach_target_temperature")
+                    
+                    # 设置为free状态，等待回温1度后再次开机
                     item.state = "free"
+                else:
+                    # 正常升温
+                    item.current_temp = str(new_temp)
+                    await Room.filter(room_number=int(item.room_number)).update(
+                        temperature="{:.2f}".format(new_temp))
 
         # 对等待中的对象，其室温每分钟向初始室温靠近0.5℃
         elif item.state == "waiting":
@@ -439,47 +506,60 @@ async def change_room_temperature():
             elif item.mode == "warm":
                 if float(str(item.current_temp)) > float(init_temp[item.room_number]):
                     item.current_temp = str(float(item.current_temp) - 0.5)
-
                     await Room.filter(room_number=int(item.room_number)).update(
                         temperature="{:.2f}".format(float(item.current_temp)))
 
-        # 对已达到目标温度而进入free状态的空调，其室温每分钟向初始室温靠近0.5℃;若达到初始室温，则重新请求空调
+        # 对已达到目标温度而进入free状态的空调，回温1度后重新请求服务
         elif item.state == "free":
             if item.mode == "cold":
-                item.current_temp = str(float(item.current_temp) + 0.5)
-
+                # 制冷模式：温度上升（回温）
+                current = float(item.current_temp)
+                target = float(item.target_temp)
+                
+                # 每次回温0.5度
+                new_temp = current + 0.5
+                item.current_temp = str(new_temp)
                 await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(float(item.current_temp)))
-
-                if float(str(item.current_temp)) >= float(init_temp[item.room_number]):
-                    item.state = "running"
+                    temperature="{:.2f}".format(new_temp))
+                
+                # 如果回温超过1度（即当前温度 >= 目标温度 + 1），重新请求服务
+                if new_temp >= target + 1.0:
+                    item.state = "waiting"
                     schedule_task_temp = ScheduleTask(
-                        room_number=item.room_number,
+                        room_number=int(item.room_number),
                         op_type='temperature',
                         op_value=str(item.target_temp)
                     )
                     add_task_to_queue(schedule_task_temp)
+                    logger.info(f"Room {item.room_number} 回温1度，重新请求服务")
 
             elif item.mode == "warm":
-                item.current_temp = str(float(item.current_temp) - 0.5)
-
+                # 制热模式：温度下降（回温）
+                current = float(item.current_temp)
+                target = float(item.target_temp)
+                
+                # 每次回温0.5度
+                new_temp = current - 0.5
+                item.current_temp = str(new_temp)
                 await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(float(item.current_temp)))
-
-                if float(str(item.current_temp)) <= float(init_temp[item.room_number]):
-                    item.state = "running"
+                    temperature="{:.2f}".format(new_temp))
+                
+                # 如果回温超过1度（即当前温度 <= 目标温度 - 1），重新请求服务
+                if new_temp <= target - 1.0:
+                    item.state = "waiting"
                     schedule_task_temp = ScheduleTask(
-                        room_number=item.room_number,
+                        room_number=int(item.room_number),
                         op_type='temperature',
                         op_value=str(item.target_temp)
                     )
                     add_task_to_queue(schedule_task_temp)
+                    logger.info(f"Room {item.room_number} 回温1度，重新请求服务")
 
 
 def need_step() -> bool:
     global last_step_time
     now_time = datetime.datetime.now().replace(microsecond=0)
-    if (now_time - last_step_time).total_seconds() >= 1:
+    if (now_time - last_step_time).total_seconds() >= 10:
         last_step_time = now_time
         return True
     else:
@@ -539,13 +619,155 @@ async def summarize_bill(room_number: int, client_name: str):
 
 def calculate_current_bill():
     """
-    计算空调当前费用
+    计算空调当前费用（累积）
     :return:
     """
     for item in list(schedule_items_dict.values()):
         if item.state == 'running':
             speed = item.now_speed
+            # 累积费用，而不是每次重置
             item.current_bill = item.current_bill + bill_rate[speed]
+            # 更新累积费用字典
+            accumulated_bill[item.room_number] = item.current_bill
+
+
+async def record_step_status():
+    """
+    记录当前时间步的所有房间状态和队列情况
+    :return:
+    """
+    global current_step, step_records, is_recording
+    
+    # 只在记录标志为True时才记录
+    if not is_recording:
+        return
+    
+    current_step += 1
+    
+    # 为每个房间创建一条记录
+    for room_num in ['101', '102', '103', '104', '105']:
+        record = {
+            '时间(min)': current_step,
+            '房间号': room_num
+        }
+        
+        # 从数据库获取房间信息
+        room = await Room.filter(room_number=int(room_num)).first()
+        
+        # 检查房间是否有服务对象
+        if room_num in schedule_items_dict:
+            item = schedule_items_dict[room_num]
+            
+            record['当前温度'] = float(room.temperature) if room else None
+            record['目标温度'] = item.target_temp if item.target_temp else None
+            record['风速'] = item.now_speed if item.now_speed else None
+            # 使用累积费用
+            record['费用'] = round(item.current_bill, 2) if item.current_bill else 0.0
+        else:
+            # 即使没有空调对象，也要记录房间的当前状态
+            record['当前温度'] = float(room.temperature) if room and room.temperature is not None else None
+            # 如果有保存的上次目标温度，也记录下来（虽然空调已关）
+            record['目标温度'] = last_target_temp.get(room_num, None)
+            record['风速'] = None
+            # 关机后也显示累积费用
+            record['费用'] = round(accumulated_bill.get(room_num, 0.0), 2)
+        
+        step_records.append(record)
+    
+    # 记录服务队列和等待队列
+    serving_queue_str = ', '.join(scheduler.serving_queue) if scheduler.serving_queue else '空'
+    waiting_queue_str = ', '.join(scheduler.waiting_queue) if scheduler.waiting_queue else '空'
+    
+    # 添加队列信息到最后一条记录
+    if step_records:
+        step_records[-1]['服务队列'] = serving_queue_str
+        step_records[-1]['等待队列'] = waiting_queue_str
+    
+    logger.info(f"Step {current_step} recorded: Serving={serving_queue_str}, Waiting={waiting_queue_str}")
+
+
+def export_step_records_to_excel(filename='schedule_records.xlsx'):
+    """
+    将记录的时间步数据导出到Excel文件
+    :param filename: 输出文件名
+    :return:
+    """
+    global step_records
+    
+    if not step_records:
+        logger.warning("No step records to export")
+        return
+    
+    try:
+        # 重新组织数据，每个时间步一行，每个房间一组列
+        rows = []
+        for step in range(1, current_step + 1):
+            row = {'时间(min)': step}
+            
+            # 为每个房间添加列，按照图片的格式：房间1, 房间2, 房间3, 房间4, 房间5
+            for idx, room_num in enumerate(['101', '102', '103', '104', '105'], 1):
+                room_records = [r for r in step_records if r['时间(min)'] == step and r['房间号'] == room_num]
+                if room_records:
+                    r = room_records[0]
+                    # 使用"房间N"作为列名前缀
+                    row[f'房间{idx}'] = room_num  # 可选：显示房间号
+                    row[f'房间{idx}_当前'] = r['当前温度'] if r['当前温度'] is not None else ''
+                    row[f'房间{idx}_目标'] = r['目标温度'] if r['目标温度'] is not None else ''
+                    row[f'房间{idx}_风速'] = r['风速'] if r['风速'] is not None else ''
+                    row[f'房间{idx}_费用'] = r['费用'] if r['费用'] is not None else 0.0
+                else:
+                    row[f'房间{idx}'] = room_num
+                    row[f'房间{idx}_当前'] = ''
+                    row[f'房间{idx}_目标'] = ''
+                    row[f'房间{idx}_风速'] = ''
+                    row[f'房间{idx}_费用'] = 0.0
+                
+                # 只在房间5的记录中添加队列信息
+                if room_num == '105' and room_records and '服务队列' in room_records[0]:
+                    row['服务队列'] = room_records[0].get('服务队列', '')
+                    row['等待队列'] = room_records[0].get('等待队列', '')
+            
+            rows.append(row)
+        
+        df_export = pd.DataFrame(rows)
+        
+        # 重新排列列的顺序，确保符合图片格式
+        columns_order = ['时间(min)']
+        for i in range(1, 6):
+            columns_order.extend([f'房间{i}_当前', f'房间{i}_目标', f'房间{i}_风速', f'房间{i}_费用'])
+        columns_order.extend(['服务队列', '等待队列'])
+        
+        # 只保留存在的列
+        columns_order = [col for col in columns_order if col in df_export.columns]
+        df_export = df_export[columns_order]
+        
+        df_export.to_excel(filename, index=False)
+        logger.info(f"Step records exported to {filename}")
+        print(f"调度记录已导出到 {filename}")
+    except Exception as e:
+        logger.error(f"Failed to export step records: {e}")
+        print(f"导出失败: {e}")
+        print(f"导出失败: {e}")
+
+
+def start_recording():
+    """
+    开始记录时间步
+    """
+    global is_recording, step_records, current_step
+    is_recording = True
+    step_records = []  # 清空之前的记录
+    current_step = 0  # 重置步数
+    logger.info("Started recording step status")
+
+
+def stop_recording():
+    """
+    停止记录时间步
+    """
+    global is_recording
+    is_recording = False
+    logger.info(f"Stopped recording step status. Total steps recorded: {current_step}")
 
 
 async def step():
@@ -569,6 +791,9 @@ async def step():
     await update_schedule_cache()
 
     scheduler.query_serving_queue()
+    
+    # 记录当前时间步的状态
+    await record_step_status()
 
 
 def scheduler_thread_func():
@@ -585,4 +810,6 @@ def scheduler_thread_func():
             else:
                 loop.run_until_complete(asyncio.sleep(10))
     finally:
+        # 导出记录到Excel
+        export_step_records_to_excel()
         loop.close()

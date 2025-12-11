@@ -118,13 +118,19 @@ async def run_test_cases():
     requests.get('http://127.0.0.1:8000/start_recording')
     print("已开始记录时间步")
     
-    # 等待1秒，确保不会记录到开始前的时间步
+    # 等待1秒，确保记录开始
     time.sleep(1)
     
     step = 0  # 当前步骤
     max_steps = len(test_case_steps)  # 测试用例的步骤总数
+    
     while step < max_steps:
+        # 先等待10秒，让调度线程记录当前状态
+        time.sleep(10)
+        
         current_step = test_case_steps[step]
+        
+        # 然后执行操作
         if current_step is not None:
             if isinstance(current_step, list):  # 如果当前步骤是一个列表，遍历执行所有操作
                 for sub_step in current_step:
@@ -133,10 +139,11 @@ async def run_test_cases():
             else:  # 如果当前步骤只有一个操作，直接执行
                 room_id, operation, *params = current_step
                 await execute_test_step(room_id, operation, *params)
+        
+        print(f"Step {step} executed")
         step += 1
-        time.sleep(10)  # 等待10秒
     
-    # 等待10秒，让最后一个操作的效果被记录
+    # 最后再等待10秒，让最后一个操作的效果被记录
     time.sleep(10)
     
     # 停止记录

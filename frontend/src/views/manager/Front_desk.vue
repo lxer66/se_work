@@ -1,5 +1,33 @@
 <template>
   <div class="container">
+    <div class="card">
+      <h3>办理入住</h3>
+      <el-form :model="data.checkinForm" :rules="checkinRules" ref="checkinFormRef" label-width="90px">
+        <el-form-item label="用户名" prop="username">
+          <el-select v-model="data.checkinForm.username" placeholder="请选择用户">
+            <el-option v-for="user in userOptions" :key="user" :label="user" :value="user" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="密码" prop="password">
+          <el-input v-model="data.checkinForm.password" placeholder="请输入密码" />
+        </el-form-item>
+        <el-form-item label="房间号" prop="room">
+          <el-select v-model="data.checkinForm.room" placeholder="请选择房间">
+            <el-option v-for="room in roomOptions" :key="room" :label="room" :value="room" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="入住天数" prop="days">
+          <el-input-number v-model="data.checkinForm.days" :min="1" />
+        </el-form-item>
+        <el-form-item label="每日房费" prop="amount">
+          <el-input-number v-model="data.checkinForm.amount" :min="0" :step="50" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="submitCheckin">确认入住</el-button>
+        </el-form-item>
+      </el-form>
+    </div>
+
     <div class="card search-bar">
       <el-input
         style="width: 500px; margin-right: 10px"
@@ -79,11 +107,22 @@
 <script setup>
 import request from "@/utils/request";
 import { reactive, onMounted, onUnmounted, ref } from "vue";
-import { ElMessageBox } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 
 request.get('/').then(res => {
   console.log(res)
 })
+
+const userOptions = ['u1', 'u2', 'u3', 'u4', 'u5'];
+const roomOptions = ['101', '102', '103', '104', '105'];
+const checkinFormRef = ref();
+const checkinRules = {
+  username: [{ required: true, message: '请选择用户', trigger: 'change' }],
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  room: [{ required: true, message: '请选择房间', trigger: 'change' }],
+  days: [{ type: 'number', required: true, message: '请输入入住天数', trigger: 'change' }],
+  amount: [{ type: 'number', required: true, message: '请输入每日房费', trigger: 'change' }],
+};
 
 const totalData = ref([]);
 
@@ -98,7 +137,42 @@ const data = reactive({
   searchResults: [],
   operatorData: [],
   selectedUserName: '',
+  checkinForm: {
+    username: '',
+    password: '',
+    room: '',
+    days: 1,
+    amount: 0,
+  },
 });
+
+const submitCheckin = () => {
+  checkinFormRef.value.validate(async (valid) => {
+    if (!valid) {
+      return;
+    }
+    try {
+      const response = await request.post('/checkin', {
+        name: data.checkinForm.username,
+        password: data.checkinForm.password,
+        room_number: Number(data.checkinForm.room),
+        amount: data.checkinForm.amount,
+        stay_duration: data.checkinForm.days,
+      });
+
+      if (response && response.status === 'OK') {
+        ElMessage.success('办理入住成功');
+        fetchAllBills();
+        data.checkinForm.password = '';
+      } else {
+        ElMessage.error(response.message || '办理入住失败');
+      }
+    } catch (error) {
+      console.error('Error during check-in:', error);
+      ElMessage.error('办理入住失败');
+    }
+  });
+};
 
 const fetchAllBills = async () => {
   try {
@@ -265,6 +339,8 @@ const handlePrint = async () => {
 const handleLogout = async (username) => {
   try {
     await request.get(`/logout/${username}`);
+    ElMessage.success('退房办理完成');
+    fetchAllBills();
   } catch (error) {
     console.error('Error during logout:', error);
   }

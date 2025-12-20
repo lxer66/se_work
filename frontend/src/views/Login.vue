@@ -10,13 +10,6 @@
                     <el-form-item prop="password">
                         <el-input show-password prefix-icon="Lock" v-model="data.form.password" placeholder="请输入密码"/>
                     </el-form-item>
-                    <!-- 新增：选择空调模式 -->
-                    <el-form-item prop="mode" v-if="isUser">
-                        <el-select v-model="data.form.mode" placeholder="选择空调模式" style="width: 100%">
-                            <el-option label="制冷模式" value="cold"></el-option>
-                            <el-option label="制热模式" value="warm"></el-option>
-                        </el-select>
-                    </el-form-item>
                     <el-button type="primary" style="width: 100%" @click="login">登录</el-button>
                 </el-form>
                 <div style="margin-top: 30px; text-align: right;">
@@ -28,15 +21,14 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed } from "vue";
+import { reactive, ref } from "vue";
 import request from "@/utils/request";
 import { ElMessage } from "element-plus";
 
 const data = reactive({
     form: {
         username: '',
-        password: '',
-        mode: 'cold'  // 默认制冷
+        password: ''
     }
 });
 
@@ -47,18 +39,9 @@ const rules = reactive({
     password: [
         { required: true, message: '请输入密码', trigger: 'blur' },
     ],
-    mode: [
-        { required: true, message: '请选择空调模式', trigger: 'change' },
-    ]
 });
 
 const formRef = ref();
-
-// 判断是否为普通用户（需要选择空调模式）
-const isUser = computed(() => {
-    const users = ['u1', 'u2', 'u3', 'u4', 'u5'];
-    return users.includes(data.form.username);
-});
 
 const login = () => {
     formRef.value.validate((valid) => {
@@ -91,10 +74,9 @@ const login = () => {
             }
             
             if (role === '用户') {
-                // 传递 mode 参数
-                request.get(`/login/${user.username}/${data.form.mode}`).then(res => {
-                    if (typeof res === 'string' || res.success) {
-                        ElMessage.success('入住成功');
+                request.get(`/login/${user.username}`).then(res => {
+                    if (res && (res.status === 'OK' || typeof res === 'string')) {
+                        ElMessage.success('登录成功');
                         localStorage.setItem('user', JSON.stringify({ username: user.username }));  
                         localStorage.setItem('user-role', role); 
                         location.href = '/manager/home';

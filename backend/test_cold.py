@@ -89,8 +89,8 @@ test_case_steps = [
 
 
 async def execute_test_step(room_id, operation, *params):
-    last_digit = int(room_id[-1]) - 1  # 获取最后一位，转换为整数，减一
-    name = 'test' + str(last_digit)
+    last_digit = int(room_id[-1])  # 获取最后一位，转换为整数
+    name = 'u' + str(last_digit)
     # 根据操作类型执行相应的空调控制方法
     if operation == "power_on":
         requests.get(f'http://127.0.0.1:8000/opt/power_on/{name}')
@@ -113,13 +113,51 @@ async def execute_test_step(room_id, operation, *params):
     print(f"Executed {operation} on room {room_id} with params {params}")
 
 
+async def check_in_users(mode):
+    print("开始办理入住和设置模式...")
+    for i in range(1, 6):
+        room_number = 100 + i
+        name = f"u{i}"
+        
+        # 1. 办理入住
+        checkin_payload = {
+            "name": name,
+            "password": f"{i}",
+            "room_number": room_number,
+            "amount": 100.0,
+            "stay_duration": 1
+        }
+        try:
+            res = requests.post('http://127.0.0.1:8000/checkin', json=checkin_payload)
+            if res.status_code == 200:
+                print(f"Room {room_number} ({name}) checked in successfully.")
+            else:
+                print(f"Failed to check in Room {room_number}: {res.text}")
+        except Exception as e:
+            print(f"Error checking in Room {room_number}: {e}")
+
+        # 2. 设置模式
+        try:
+            res = requests.get(f'http://127.0.0.1:8000/opt/set_mode/{name}/{mode}')
+            if res.status_code == 200:
+                print(f"Room {room_number} mode set to {mode}.")
+            else:
+                print(f"Failed to set mode for Room {room_number}: {res.text}")
+        except Exception as e:
+            print(f"Error setting mode for Room {room_number}: {e}")
+    print("入住和模式设置完成。")
+
+
 async def run_test_cases():
+    # 先办理入住和设置模式
+    await check_in_users('cold')
+
     # 开始记录
     requests.get('http://127.0.0.1:8000/start_recording')
     print("已开始记录时间步")
     
-    # 等待1秒，确保记录开始
-    time.sleep(1)
+    # 等待11秒，确保至少有一个完整的时间步被执行来跳过初始状态
+    time.sleep(11)
     
     step = 0  # 当前步骤
     max_steps = len(test_case_steps)  # 测试用例的步骤总数

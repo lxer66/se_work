@@ -205,21 +205,41 @@ async def update_schedule_cache():
     """
     for user_name in schedule_cache.served_clients.keys():
         user = await User.filter(name=user_name).first()
+        if not user:
+            continue
         user_room = user.room_number
         room = await Room.filter(room_number=int(user_room)).first()
-        if str(user_room) in schedule_items_dict.keys():
-            current_bill = schedule_items_dict[str(user_room)].current_bill
+        
+        # 1. Calculate Cost using Temp-based logic (item.current_bill / accumulated_bill)
+        # This ensures the display matches the backend's temp-diff based calculation
+        current_cost = 0.0
+        if str(user_room) in schedule_items_dict:
+            current_cost = schedule_items_dict[str(user_room)].current_bill
         else:
-            current_bill = None
-        usage_duration = await DetailedRecord.filter(room_number=int(user_room), user_name=user_name).annotate(
+            current_cost = accumulated_bill.get(str(user_room), 0.0)
+            
+        # 2. Calculate Duration (Sum of DetailedRecords + Current Segment)
+        usage_record = await DetailedRecord.filter(room_number=int(user_room), user_name=user_name).annotate(
             total_time=Sum('duration')).first()
+        
+        total_seconds = 0
+        if usage_record and usage_record.total_time:
+            total_seconds = usage_record.total_time
+            
+        if str(user_room) in schedule_items_dict:
+            item = schedule_items_dict[str(user_room)]
+            if item.state == 'running' and item.serving_start_time:
+                now = datetime.datetime.now()
+                if now > item.serving_start_time:
+                    current_segment_duration = (now - item.serving_start_time).total_seconds()
+                    total_seconds += current_segment_duration
 
         schedule_cache.update_temperature(user_name, room.temperature)
         schedule_cache.update_speed(user_name, room.speed)
-        schedule_cache.update_current_bill(user_name, current_bill)
-        schedule_cache.update_AC_bill(user_name, user.AC_bill)
+        schedule_cache.update_current_bill(user_name, current_cost)
+        schedule_cache.update_AC_bill(user_name, current_cost)
         schedule_cache.update_Accommodation_bill(user_name, user.Accommodation_bill)
-        schedule_cache.update_usage_duration(user_name, usage_duration.total_time)
+        schedule_cache.update_usage_duration(user_name, total_seconds)
 
 
 async def handle_task_queue():
@@ -257,6 +277,11 @@ async def handle_task_queue():
                         # 如果之前设置过风速，恢复上次的风速
                         if room_number in last_speed:
                             item.now_speed = last_speed[room_number]
+                        else:
+                            # 若无历史风速，默认中档，并立刻同步到Room/last_speed，避免前端看到None
+                            item.now_speed = 'medium'
+                            await Room.filter(room_number=room_number).update(speed='medium')
+                            last_speed[room_number] = 'medium'
                         
                         # 恢复累积费用（如果有）
                         if room_number in accumulated_bill:
@@ -399,16 +424,16 @@ async def handle_task_queue():
                     await summarize_bill(int(room_number), user.name)
 
                     # 从服务对象字典中删去该对象前，保存目标温度、风速和累积费用
-                    if room_number in schedule_items_dict:
+                    if str(room_number) in schedule_items_dict:
                         # 保存目标温度，以便下次开机时恢复
-                        if schedule_items_dict[room_number].target_temp:
-                            last_target_temp[room_number] = schedule_items_dict[room_number].target_temp
+                        if schedule_items_dict[str(room_number)].target_temp:
+                            last_target_temp[room_number] = schedule_items_dict[str(room_number)].target_temp
                         # 保存风速，以便下次开机时恢复
-                        if schedule_items_dict[room_number].now_speed:
-                            last_speed[room_number] = schedule_items_dict[room_number].now_speed
+                        if schedule_items_dict[str(room_number)].now_speed:
+                            last_speed[room_number] = schedule_items_dict[str(room_number)].now_speed
                         # 保存累积费用，不清零
-                        accumulated_bill[room_number] = schedule_items_dict[room_number].current_bill
-                        del schedule_items_dict[room_number]
+                        accumulated_bill[room_number] = schedule_items_dict[str(room_number)].current_bill
+                        del schedule_items_dict[str(room_number)]
 
                 case _:
                     logger.error(f"unknown op_type: {op_type}")
@@ -626,18 +651,21 @@ async def record_step_status():
     """
     global current_step, step_records, is_recording, last_step_temp, last_step_state
     
-    # 只在记录标志为True时才记录
-    if not is_recording:
-        return
+    # 移除 is_recording 的判断，始终进行费用计算
+    # if not is_recording:
+    #     return
     
-    current_step += 1
+    if is_recording:
+        current_step += 1
     
     # 为每个房间创建一条记录
     for room_num in ['101', '102', '103', '104', '105']:
-        record = {
-            '时间(min)': current_step,
-            '房间号': room_num
-        }
+        record = {}
+        if is_recording and current_step > 0:
+            record = {
+                '时间(min)': current_step,
+                '房间号': room_num
+            }
         
         # 从数据库获取房间信息
         room = await Room.filter(room_number=int(room_num)).first()
@@ -663,11 +691,12 @@ async def record_step_status():
                     # 更新累积费用字典
                     accumulated_bill[room_num] = item.current_bill
             
-            # 记录当前状态
-            record['当前温度'] = current_temp
-            record['目标温度'] = item.target_temp if item.target_temp else None
-            record['风速'] = item.now_speed if item.now_speed else None
-            record['费用'] = round(item.current_bill, 2) if item.current_bill else 0.0
+            if is_recording and current_step > 0:
+                # 记录当前状态
+                record['当前温度'] = current_temp
+                record['目标温度'] = item.target_temp if item.target_temp else None
+                record['风速'] = item.now_speed if item.now_speed else None
+                record['费用'] = round(item.current_bill, 2) if item.current_bill else 0.0
             
             # 注意:last_step_state已在step()开始时保存,这里不需要再保存
         else:
@@ -685,13 +714,14 @@ async def record_step_status():
                     else:
                         accumulated_bill[room_num] = step_cost
             
-            # 即使没有空调对象，也要记录房间的当前状态
-            record['当前温度'] = current_temp
-            # 如果有保存的上次目标温度，也记录下来（虽然空调已关）
-            record['目标温度'] = last_target_temp.get(room_num, None)
-            record['风速'] = None
-            # 关机后也显示累积费用
-            record['费用'] = round(accumulated_bill.get(room_num, 0.0), 2)
+            if is_recording and current_step > 0:
+                # 即使没有空调对象，也要记录房间的当前状态
+                record['当前温度'] = current_temp
+                # 如果有保存的上次目标温度，也记录下来（虽然空调已关）
+                record['目标温度'] = last_target_temp.get(room_num, None)
+                record['风速'] = None
+                # 关机后也显示累积费用
+                record['费用'] = round(accumulated_bill.get(room_num, 0.0), 2)
             
             # 清除上一步状态记录,避免重复计费
             if room_num in last_step_state:
@@ -702,18 +732,20 @@ async def record_step_status():
         if current_temp is not None:
             last_step_temp[room_num] = current_temp
         
-        step_records.append(record)
+        if is_recording and current_step > 0:
+            step_records.append(record)
     
-    # 记录服务队列和等待队列
-    serving_queue_str = ', '.join(scheduler.serving_queue) if scheduler.serving_queue else '空'
-    waiting_queue_str = ', '.join(scheduler.waiting_queue) if scheduler.waiting_queue else '空'
-    
-    # 添加队列信息到最后一条记录
-    if step_records:
-        step_records[-1]['服务队列'] = serving_queue_str
-        step_records[-1]['等待队列'] = waiting_queue_str
-    
-    logger.info(f"Step {current_step} recorded: Serving={serving_queue_str}, Waiting={waiting_queue_str}")
+    if is_recording and current_step > 0:
+        # 记录服务队列和等待队列
+        serving_queue_str = ', '.join(scheduler.serving_queue) if scheduler.serving_queue else '空'
+        waiting_queue_str = ', '.join(scheduler.waiting_queue) if scheduler.waiting_queue else '空'
+        
+        # 添加队列信息到最后一条记录
+        if step_records:
+            step_records[-1]['服务队列'] = serving_queue_str
+            step_records[-1]['等待队列'] = waiting_queue_str
+        
+        logger.info(f"Step {current_step} recorded: Serving={serving_queue_str}, Waiting={waiting_queue_str}")
 
 
 def export_step_records_to_excel(filename='schedule_records.xlsx'):
@@ -814,7 +846,7 @@ def start_recording():
     global is_recording, step_records, current_step, schedule_items_dict, accumulated_bill, last_step_temp, last_step_state
     is_recording = True
     step_records = []  # 清空之前的记录
-    current_step = 0  # 重置步数
+    current_step = -1  # 重置步数，从-1开始以便跳过第一次无意义的记录
     last_step_temp = {}  # 清空上一步温度记录
     last_step_state = {}  # 清空上一步状态记录
     

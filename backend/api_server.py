@@ -10,6 +10,7 @@ import datetime
 
 from starlette.responses import JSONResponse
 from tortoise.functions import Sum
+from pydantic import BaseModel
 
 from sql_utils import (
     init_db,
@@ -28,6 +29,7 @@ from scheduler import (
     start_recording,
     stop_recording
 )
+import scheduler.schedule_thread as schedule_thread
 from scheduler.schedule_thread import export_step_records_to_excel, last_target_temp, last_speed
 
 
@@ -82,6 +84,27 @@ init_temp_warm = {
 }
 init_temp = {}
 
+allowed_users = {
+    "u1": "1",
+    "u2": "2",
+    "u3": "3",
+    "u4": "4",
+    "u5": "5",
+    "test0": "test",
+    "test1": "test",
+    "test2": "test",
+    "test3": "test",
+    "test4": "test",
+}
+
+
+class CheckInRequest(BaseModel):
+    name: str
+    password: str
+    room_number: int
+    amount: float
+    stay_duration: int
+
 
 @app.get("/")
 def read_root():
@@ -96,50 +119,94 @@ def read_item(item_id: int, q: Union[str, None] = None):
     return {"item_id": item_id, "q": q}
 
 
-# 用户登录时请求
-@app.get("/login/{name}/{mode}")
-async def checkin(name, mode: str):
-    """
-    检验是否有空房间后,根据模式设置初始室温,增加新的User信息到数据库,并更新Room信息,并新增schedule_cache中的对象
-    :param name: 用户名
-    :param mode: 空调模式 'cold' 或 'warm'
-    :return:
-    """
-    global client_id, init_temp_cold, init_temp_warm
-    
-    # 验证 mode 参数
-    if mode not in ['cold', 'warm']:
-        return {"status": 400, "message": "Invalid mode. Use 'cold' or 'warm'."}
-    
-    client_name = name
-    next_available_room = await Room.filter(status='available').first()
-    if next_available_room is None:
-        return {"status": 1024, "message": "No available room."}
-    else:
-        try:
-            now = datetime.datetime.now().replace(microsecond=0)
-            client_id += 1
-            next_available_room_number = next_available_room.room_number
-            
-            # 根据 mode 选择初始温度
-            if mode == 'cold':
-                init_temp = init_temp_cold
-            elif mode == 'warm':
-                init_temp = init_temp_warm
+# 办理入住（前台）
+@app.post("/checkin")
+async def frontdesk_checkin(payload: CheckInRequest):
+    """前台办理入住：选择房间、金额、时长并校验固定用户账号。"""
+    global client_id
 
-            await User.create(name=client_name, identity_card=client_id, room_number=next_available_room_number,
-                              check_in_time=now)
-            await Room.filter(room_number=next_available_room_number).update(
-                status='occupied', 
-                mode=mode,  # 保存到数据库
-                temperature=str(init_temp[str(next_available_room_number)])
-            )
-            schedule_cache.add_client(room_number_str=str(next_available_room_number), user_name=client_name,
-                                      temperature=str(init_temp[str(next_available_room_number)]), check_in_time=now)
-            return "succussed"
-        except Exception as e:
-            logger.error(f"Checkin failed: {e}")
-            return {"status": "OK", "message": "Checkin failed."}
+    if allowed_users.get(payload.name) != payload.password:
+        return {"status": 403, "message": "Invalid user or password."}
+
+    room = await Room.filter(room_number=payload.room_number).first()
+    if room is None:
+        return {"status": 404, "message": "Room not found."}
+    if room.status == 'occupied':
+        return {"status": 409, "message": "Room already occupied."}
+
+    check_in_time = datetime.datetime.now().replace(microsecond=0)
+    estimated_check_out = check_in_time + datetime.timedelta(days=payload.stay_duration)
+    accommodation_total = round(float(payload.amount) * payload.stay_duration, 2)
+
+    client_id += 1
+    existing_user = await User.filter(name=payload.name).first()
+    if existing_user:
+        await User.filter(id=existing_user.id).update(
+            identity_card=str(client_id),
+            room_number=payload.room_number,
+            check_in_time=check_in_time,
+            check_out_time=estimated_check_out,
+            AC_bill=0.0,
+            Accommodation_bill=accommodation_total
+        )
+        user = await User.filter(id=existing_user.id).first()
+    else:
+        user = await User.create(
+            name=payload.name,
+            identity_card=str(client_id),
+            room_number=payload.room_number,
+            check_in_time=check_in_time,
+            check_out_time=estimated_check_out,
+            AC_bill=0.0,
+            Accommodation_bill=accommodation_total
+        )
+
+    await Room.filter(room_number=payload.room_number).update(
+        status='occupied',
+        mode=None,
+        speed=None,
+        temperature="26"
+    )
+
+    schedule_thread.init_temp[str(payload.room_number)] = 26.0
+
+    schedule_cache.add_client(
+        room_number_str=str(payload.room_number),
+        user_name=user.name,
+        temperature="26",
+        check_in_time=check_in_time
+    )
+    schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+
+    return {"status": "OK", "room": payload.room_number, "planned_check_out": estimated_check_out}
+
+
+# 用户登录时请求
+@app.get("/login/{name}")
+async def login(name: str):
+    """用户登录校验：仅允许已办理入住的账号进入。"""
+    user = await User.filter(name=name).first()
+    if user is None:
+        return {"status": 404, "message": "User not checked in."}
+
+    room = await Room.filter(room_number=user.room_number).first()
+    if room is None or room.status != 'occupied':
+        return {"status": 403, "message": "Room not ready."}
+
+    if not schedule_cache.has_client(name):
+        temp_value = room.temperature if room.temperature is not None else "26"
+        check_in_time = user.check_in_time.replace(microsecond=0) if isinstance(user.check_in_time,
+                                                                                datetime.datetime) else datetime.datetime.now().replace(microsecond=0)
+        schedule_cache.add_client(
+            room_number_str=str(room.room_number),
+            user_name=name,
+            temperature=str(temp_value),
+            check_in_time=check_in_time
+        )
+        if user.Accommodation_bill is not None:
+            schedule_cache.update_Accommodation_bill(name, user.Accommodation_bill)
+
+    return {"status": "OK", "room": room.room_number}
 
 
 # 用户界面请求
@@ -161,6 +228,18 @@ async def get_room_info(name: str):
     room = await Room.filter(room_number=int(user_room_number)).first()
     mode = room.mode if room else None
 
+    # 获取空调状态和目标温度
+    is_on = False
+    target_temp = 26.0  # 默认值
+    
+    if str(user_room_number) in schedule_items_dict:
+        is_on = True
+        item = schedule_items_dict[str(user_room_number)]
+        if item.target_temp:
+            target_temp = float(item.target_temp)
+    elif int(user_room_number) in last_target_temp:
+        target_temp = float(last_target_temp[int(user_room_number)])
+
     room_info = {
         '房间号': user_room_number,
         '当前温度': float(schedule_cache.served_clients[name].temperature),
@@ -168,6 +247,8 @@ async def get_room_info(name: str):
         '当前费用': schedule_cache.served_clients[name].current_bill if schedule_cache.served_clients[name].current_bill is not None else 0.0,
         '累积费用': schedule_cache.served_clients[name].AC_bill if schedule_cache.served_clients[name].AC_bill is not None else 0.0,
         '空调模式': mode,
+        '空调状态': is_on,
+        '目标温度': target_temp
     }
     return JSONResponse(content=room_info)
 
@@ -202,6 +283,43 @@ async def get_room_details(room_id: str):
         return {"error": "没有找到指定房间号的房间"}
 
 
+@app.get("/opt/set_mode/{name}/{mode}")
+async def set_mode(name: str, mode: str):
+    """用户登录后选择空调模式。"""
+    if mode not in ['cold', 'warm']:
+        return {"status": 400, "message": "Invalid mode. Use 'cold' or 'warm'."}
+
+    user = await User.filter(name=name).first()
+    if user is None:
+        return {"status": 404, "message": "User not found."}
+
+    room_number = user.room_number
+    room = await Room.filter(room_number=room_number).first()
+    if room is None:
+        return {"status": 404, "message": "Room not found."}
+
+    temp_source = init_temp_cold if mode == 'cold' else init_temp_warm
+    temp_value = str(temp_source.get(str(room_number), 26))
+
+    await Room.filter(room_number=room_number).update(mode=mode, temperature=temp_value)
+
+    schedule_thread.init_temp[str(room_number)] = float(temp_value)
+
+    if not schedule_cache.has_client(name):
+        check_in_time = user.check_in_time.replace(microsecond=0) if isinstance(user.check_in_time,
+                                                                                datetime.datetime) else datetime.datetime.now().replace(microsecond=0)
+        schedule_cache.add_client(
+            room_number_str=str(room_number),
+            user_name=name,
+            temperature=temp_value,
+            check_in_time=check_in_time
+        )
+    else:
+        schedule_cache.update_temperature(name, temp_value)
+
+    return {"status": "OK", "mode": mode, "temperature": temp_value}
+
+
 @app.get("/opt/power_on/{name}")
 async def turn_on(name):
     """
@@ -217,7 +335,10 @@ async def turn_on(name):
         else:
             # 从数据库读取该房间的 mode
             room = await Room.filter(room_number=room_number).first()
-            mode = room.mode if room else 'cold'  # 默认制冷
+            mode = room.mode if room else None
+
+            if not mode:
+                return {"status": 400, "message": "请先设置空调模式"}
             
             schedule_task_turn_on = ScheduleTask(
                 room_number=room_number,
@@ -260,6 +381,9 @@ async def turn_on(name):
             add_task_to_queue(schedule_task_turn_on)
             add_task_to_queue(schedule_task_speed)
             add_task_to_queue(schedule_task_temp)
+
+            # 立即更新缓存中的风速，避免前端短暂看到旧值
+            schedule_cache.update_speed(name, speed_value)
 
             return "succussed"
     else:
@@ -343,6 +467,8 @@ async def set_speed(name, wind_speed):
 
             add_task_to_queue(schedule_task_speed)
             logger.info("status:OK")
+            # 立即刷新缓存风速，减少前端显示延迟
+            schedule_cache.update_speed(name, target_speed)
             return "succussed"
     else:
         print("没有这个客户")

@@ -62,16 +62,17 @@ const loadRoomDetail = async (roomId) => {
     if (response.error) {
       return null;  // 如果返回错误信息，则跳过
     }
-    
+    const duration = Number(response['使用时长'] || 0);
+    const durationMin = Math.round(duration / 10); // 10s 为1min，四舍五入取整
     // 格式化并返回需要的数据
     return {
       id: roomId,
-      status: response['空调状态'], // 空调状态
-      wind: response['当前风速'],   // 当前风速
-      temp: response['当前温度'],   // 当前温度
-      temptar: response['目标温度'], // 目标温度
-      time: response['使用时长'],   // 使用时长
-      cost: response['累计费用'],   // 累计费用
+      status: response['空调状态'] ?? '空闲',
+      wind: response['当前风速'] ?? 'None',
+      temp: response['当前温度'] ?? 0,
+      temptar: response['目标温度'] ?? '-',
+      time: durationMin,
+      cost: Number(response['累计费用'] ?? 0).toFixed(2),
     };
   } catch (error) {
     console.warn(`Failed to load details for room ${roomId}:`, error);
@@ -92,7 +93,7 @@ onMounted(() => {
   loadAllRoomDetails();  
   refreshInterval = setInterval(() => {
     loadAllRoomDetails(); 
-  }, 5000);
+  }, 1000);
 });
 
 onBeforeUnmount(() => {

@@ -17,6 +17,14 @@
           <i class="fas fa-wind" @click="setWindSpeed('high')" :class="{ active: windSpeed === 'high', disabled: isSleeping }" style="font-size: 28px; color: #f44336;"></i>
         </div>
       </div>
+      <div class="mode-control">
+        <label>空调模式:</label>
+        <select v-model="acMode" @change="updateMode" :disabled="isSleeping">
+          <option value="" disabled>请选择模式</option>
+          <option value="cold">制冷</option>
+          <option value="warm">制热</option>
+        </select>
+      </div>
       <div class="power-switch">
         <label for="power">空调开关:</label>
         <label class="switch">
@@ -38,9 +46,8 @@
         </div>
         <div>当前温度: {{ currentTemp.toFixed(1) }}</div>
         <div>当前风速: {{ currentWindSpeed }}</div>
-        <div>当前费用: {{ currentCost.toFixed(1) }}</div>
-        <div>累积费用: {{ cumulativeCost.toFixed(1) }}</div>
-        <div>空调模式: {{ acMode === 'cold' ? '冷' : '热' }}</div>
+        <div>累积费用: {{ cumulativeCost.toFixed(2) }}</div>
+        <div>空调模式: {{ acMode ? (acMode === 'cold' ? '冷' : '热') : '未设置' }}</div>
       </div>
     </div>
   </div>
@@ -59,7 +66,6 @@ export default {
       windSpeed: 'medium',
       currentWindSpeed: 'medium',
       isOn: false,
-      currentCost: 0,
       cumulativeCost: 0,
       acMode: '',
       isSleeping: false,
@@ -67,6 +73,7 @@ export default {
       activeUser: '',
       tooltipVisible: false,
       tooltipText: '',
+      isPollingUpdate: false,
     };
   },
   mounted() {
@@ -81,7 +88,7 @@ export default {
     startPolling() {
       this.pollingInterval = setInterval(() => {
         this.fetchRoomInfo(this.activeUser);
-      }, 3000);
+      }, 1000);
     },
     stopPolling() {
       if (this.pollingInterval) {
@@ -92,23 +99,55 @@ export default {
       request.get(`/room_info/${userName}`).then(response => {
         console.log(response)
         if (response) { 
-        const data = response; 
-        this.roomId = data['房间号'] || '0';
-        this.currentTemp = data['当前温度'] || 0;
-        this.currentWindSpeed = data['风速'] || 'None';
-        this.currentCost = data['当前费用'] || 0;
-        this.cumulativeCost = data['累积费用'] || 0;
-        this.acMode = data['空调模式'];
-      }else {
-        console.error('无效的响应数据:', response);
-        ElMessage.error('获取房间信息失败。请稍后重试。');
-      }}).catch(error => {
+          const data = response; 
+          this.isPollingUpdate = true;
+          this.roomId = data['房间号'] || '0';
+          this.currentTemp = data['当前温度'] || 0;
+          this.currentWindSpeed = data['风速'] || 'None';
+          if (this.currentWindSpeed !== 'None') {
+            this.windSpeed = this.currentWindSpeed;
+          }
+          this.cumulativeCost = data['累积费用'] || 0;
+          this.acMode = data['空调模式'] || '';
+          this.isOn = data['空调状态'];
+          if (data['目标温度']) {
+            this.targetTemp = data['目标温度'];
+          }
+          this.$nextTick(() => {
+            this.isPollingUpdate = false;
+          });
+        } else {
+          console.error('无效的响应数据:', response);
+          ElMessage.error('获取房间信息失败。请稍后重试。');
+        }
+      }).catch(error => {
         console.error('获取房间信息失败:', error);
+      });
+    },
+
+    updateMode() {
+      if (!this.acMode) {
+        return;
+      }
+      const userName = this.activeUser;
+      request.get(`/opt/set_mode/${userName}/${this.acMode}`).then(res => {
+        if (res && (res.status === 'OK' || typeof res === 'string')) {
+          ElMessage.success('空调模式已更新');
+        } else {
+          ElMessage.error(res.message || '设置模式失败');
+        }
+      }).catch(error => {
+        ElMessage.error('设置模式失败: ' + error.message);
       });
     },
 
     power_on() {
       const userName = this.activeUser;
+      if (!this.acMode) {
+        ElMessage.error('请先选择空调模式');
+        this.isOn = false;
+        return;
+      }
       this.isOn = true;
       request.get(`/opt/power_on/${userName}`).then(response_on => {
         if (typeof response_on === 'string' || response_on.success) {
@@ -155,11 +194,9 @@ export default {
         const tarwind = this.windSpeed;
         request.get(`/opt/set_wind_speed/${userName}/${tarwind}`).then(response_setWind => {
           if (typeof response_setWind === 'string' || response_setWind.success) {
-            // 使用 setTimeout 增加延迟，确保费用更新
-            setTimeout(() => {
-              this.currentCost = response_setWind.data['费用'];
-              ElMessage.success('风速设置成功');
-            }, 500); // 延迟 500 毫秒
+            ElMessage.success('风速设置成功');
+            // 立即同步前端显示，避免轮询覆盖
+            this.currentWindSpeed = tarwind;
           } else {
             ElMessage.error('连接失败：', error);
           }
@@ -193,6 +230,7 @@ export default {
       }
     },
     isOn(newVal) {
+      if (this.isPollingUpdate) return;
       if (newVal) {
         this.power_on();
       } else {
@@ -200,11 +238,13 @@ export default {
       }
     },
     targetTemp(newTemp, oldTemp) {
+      if (this.isPollingUpdate) return;
       if (this.isOn && newTemp !== oldTemp) {
         this.setTargetTemp();
       }
     },
     windSpeed(newSpeed, oldSpeed) {
+      if (this.isPollingUpdate) return;
       if (this.isOn && newSpeed !== oldSpeed) {
         this.setTargetWind();
       }

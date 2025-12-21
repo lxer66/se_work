@@ -61,11 +61,11 @@ const login = () => {
             const user = users.find(u => u.username === inputUsername && u.password === inputPassword);
             
             let role;
-            if (data.form.username === 'air' && data.form.password === '6') {
+            if (data.form.username === 'monitor' && data.form.password === '6') {
                 role = '空调管理员';
-            } else if (data.form.username === 'recep' && data.form.password === '6'){
+            } else if (data.form.username === 'reception' && data.form.password === '6'){
                 role = '前台服务员';
-            } else if (data.form.username === 'hotelmanager' && data.form.password === '6'){
+            } else if (data.form.username === 'manager' && data.form.password === '6'){
                 role = '酒店经理';
             } else if(user){
                 role = '用户';

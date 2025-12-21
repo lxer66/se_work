@@ -3,7 +3,7 @@
     <div class="card search-bar">
       <el-input
         style="width: 300px; margin-right: 10px"
-        placeholder="请输入关键字查询"
+        placeholder="请输入房间号查询"
         v-model="data.searchQuery"
       ></el-input>
       <el-button type="primary" @click="handleSearch">查询</el-button>
@@ -57,12 +57,14 @@ const data = reactive({
 
 const loadRoomDetail = async (roomId) => {
   try {
+    // 调用后端接口获取房间详细信息
     const response = await request.get(`/room_details/${roomId}`);
     if (response.error) {
-      return null;
+      return null;  // 如果返回错误信息，则跳过
     }
     const duration = Number(response['使用时长'] || 0);
     const durationMin = Math.round(duration / 10); // 10s 为1min，四舍五入取整
+    // 格式化并返回需要的数据
     return {
       id: roomId,
       status: response['空调状态'] ?? '空闲',
@@ -70,7 +72,7 @@ const loadRoomDetail = async (roomId) => {
       temp: response['当前温度'] ?? 0,
       temptar: response['目标温度'] ?? '-',
       time: durationMin,
-      cost: Number(response['累计费用'] ?? 0).toFixed(2)
+      cost: Number(response['累计费用'] ?? 0).toFixed(2),
     };
   } catch (error) {
     console.warn(`Failed to load details for room ${roomId}:`, error);
@@ -79,23 +81,23 @@ const loadRoomDetail = async (roomId) => {
 };
 
 const loadAllRoomDetails = async () => {
-  const roomIds = ['101', '102', '103', '104', '105'];
-  const roomDetailsPromises = roomIds.map(roomId => loadRoomDetail(roomId));
-  const roomDetails = await Promise.all(roomDetailsPromises);
-  totalData.value = roomDetails.filter(detail => detail !== null);
-  data.total = totalData.value.length;
-  handleCurrentChange(data.pageNum);
+  const roomIds = ['101', '102', '103', '104', '105'];  
+  const roomDetailsPromises = roomIds.map(roomId => loadRoomDetail(roomId)); 
+  const roomDetails = await Promise.all(roomDetailsPromises); 
+  totalData.value = roomDetails.filter(detail => detail !== null);  
+  data.total = totalData.value.length;  
+  handleCurrentChange(data.pageNum); 
 };
 
 onMounted(() => {
-  loadAllRoomDetails();
+  loadAllRoomDetails();  
   refreshInterval = setInterval(() => {
-    loadAllRoomDetails();
+    loadAllRoomDetails(); 
   }, 1000);
 });
 
 onBeforeUnmount(() => {
-  clearInterval(refreshInterval);
+  clearInterval(refreshInterval);  
 });
 
 const handleCurrentChange = (pageNum) => {
@@ -104,20 +106,21 @@ const handleCurrentChange = (pageNum) => {
   const endIndex = startIndex + data.pageSize;
 
   if (data.searchResults.length > 0) {
-    data.tableData = data.searchResults.slice(startIndex, endIndex);
+    data.tableData = data.searchResults.slice(startIndex, endIndex);  
   } else {
-    data.tableData = totalData.value.slice(startIndex, endIndex);
+    data.tableData = totalData.value.slice(startIndex, endIndex);  
   }
 };
 
 const handleSearch = () => {
   if (data.searchQuery) {
+
     data.searchResults = totalData.value.filter((item) =>
       Object.values(item).some(value =>
         value.toString().toLowerCase().includes(data.searchQuery.toLowerCase())
       )
     );
-    handleCurrentChange(1);
+    handleCurrentChange(1); 
   } else {
     data.searchResults = [];
     handleCurrentChange(1);
@@ -125,9 +128,9 @@ const handleSearch = () => {
 };
 
 const handleReset = () => {
-  data.searchQuery = '';
+  data.searchQuery = '';  
   data.searchResults = [];
-  handleCurrentChange(1);
+  handleCurrentChange(1);  
 };
 </script>
 

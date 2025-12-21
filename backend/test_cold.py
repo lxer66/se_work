@@ -4,83 +4,83 @@ import asyncio
 
 
 test_case_steps = [
-    # step 0:
+    # step 1:
     ("101", "power_on"),
 
-    # step 1:
+    # step 2:
     [
         ("101", "set_temp", 18),
         ("102", "power_on"),
         ("105", "power_on"),
     ],
-    # step2:
+    # step 3:
     ("103", "power_on"),
-    # step3:
+    # step 4:
     [
         ("102", "set_temp", 19),
         ("104", "power_on"),
     ],
-    # step4:
+    # step 5:
     ("105", "set_temp", 22),
-    # step5:
+    # step 6:
     ("101", "set_wind_speed", "high"),
-    # step6:
+    # step 7:
     ("102", "power_off"),
-    # step7:
+    # step 8:
     [
         ("102", "power_on"),
         ("105", "set_wind_speed", "high"),
     ],
-    # step8:无操作
+    # step 9:无操作
     [],
-    # step9:
+    # step 10:
     [
         ("101", "set_temp", 22),
         ("104", "set_temp", 18),
         ("104", "set_wind_speed", "high"),
     ],
-    # step10:
+    # step 11:
     [],
-    # step11:
+    # step 12:
     ("102", "set_temp", 22),
-    # step12:
+    # step 13:
     ("105", "set_wind_speed", "low"),
-    # step13:no operation
+    # step 14: no operation
     [],
-    # step14:
+    # step 15:
     [
         ("101", "power_off"),
         ("103", "set_temp", 24),
         ("103", "set_wind_speed", "low"),
     ],
-    # step15:
+    # step 16:
     [
         ("105", "set_temp", 20),
         ("105", "set_wind_speed", "high"),
     ],
-    # step16:
+    # step 17:
     ("102", "power_off"),
-    # step17:
+    # step 18:
     ("103", "set_wind_speed", "high"),
-    # step18:
+    # step 19:
     [
         ("101", "power_on"),
         ("104", "set_temp", 20),
         ("104", "set_wind_speed", "medium"),
     ],
-    # step19:
+    # step 20:
     ("102", "power_on"),
-    # step20:
+    # step 21:
     ("105", "set_temp", 25),
-    # step21:
+    # step 22:
     [],
-    # step22:
+    # step 23:
     ("103", "power_off"),
-    # step23:
+    # step  24:
     ("105", "power_off"),
-    # step24:
+    # step 25:
     ("101", "power_off"),
-    # step25:
+    # step 26:
     [
         ("104", "power_off"),
         ("102", "power_off"),

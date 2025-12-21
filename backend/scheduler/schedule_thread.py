@@ -762,8 +762,11 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
     
     try:
         # 重新组织数据，每个时间步一行，每个房间一组列
+        # 导出时间步区间 [1, 27) —— 即最早从第1步开始，最多导出到第26步
+        start_step = 1
+        end_step = min(current_step, 26)
         rows = []
-        for step in range(1, current_step + 1):
+        for step in range(start_step, end_step + 1):
             row = {'时间(min)': step}
             
             # 为每个房间添加列，按照图片的格式：房间1, 房间2, 房间3, 房间4, 房间5

@@ -228,24 +228,24 @@ async def get_room_info(name: str):
     room = await Room.filter(room_number=int(user_room_number)).first()
     mode = room.mode if room else None
 
-    # 获取空调状态和目标温度
-    is_on = False
-    target_temp = 26.0  # 默认值
+    # 优先从缓存获取空调状态和目标温度（用户操作时立即更新cache）
+    cache_item = schedule_cache.served_clients[name]
+    is_on = cache_item.is_on if hasattr(cache_item, 'is_on') else False
+    target_temp = float(cache_item.target_temp) if cache_item.target_temp else 26.0
     
-    if str(user_room_number) in schedule_items_dict:
+    # 如果cache中没有，再从schedule_items_dict获取（向后兼容）
+    if not is_on and str(user_room_number) in schedule_items_dict:
         is_on = True
         item = schedule_items_dict[str(user_room_number)]
         if item.target_temp:
             target_temp = float(item.target_temp)
-    elif int(user_room_number) in last_target_temp:
-        target_temp = float(last_target_temp[int(user_room_number)])
 
     room_info = {
         '房间号': user_room_number,
-        '当前温度': float(schedule_cache.served_clients[name].temperature),
-        '风速': schedule_cache.served_clients[name].speed if schedule_cache.served_clients[name].speed is not None else 'None',
-        '当前费用': schedule_cache.served_clients[name].current_bill if schedule_cache.served_clients[name].current_bill is not None else 0.0,
-        '累积费用': schedule_cache.served_clients[name].AC_bill if schedule_cache.served_clients[name].AC_bill is not None else 0.0,
+        '当前温度': float(cache_item.temperature),
+        '风速': cache_item.speed if cache_item.speed is not None else 'None',
+        '当前费用': cache_item.current_bill if cache_item.current_bill is not None else 0.0,
+        '累积费用': cache_item.AC_bill if cache_item.AC_bill is not None else 0.0,
         '空调模式': mode,
         '空调状态': is_on,
         '目标温度': target_temp
@@ -382,10 +382,12 @@ async def turn_on(name):
             add_task_to_queue(schedule_task_speed)
             add_task_to_queue(schedule_task_temp)
 
-            # 立即更新缓存中的风速，避免前端短暂看到旧值
+            # 立即更新缓存，避免前端轮询时看到旧值
             schedule_cache.update_speed(name, speed_value)
+            schedule_cache.update_is_on(name, True)
+            schedule_cache.update_target_temp(name, target_temp)
 
-            return "succussed"
+            return {"success": True}
     else:
         print("没有这个客户")
 
@@ -409,7 +411,9 @@ async def turn_off(name):
                 op_value='null'
             )
             add_task_to_queue(schedule_task_off)
-            return "succussed"
+            # 立即更新缓存中的开关状态
+            schedule_cache.update_is_on(name, False)
+            return {"success": True}
     else:
         print("没有这个客户")
 
@@ -437,8 +441,10 @@ async def set_temperature(name, temp):
             )
 
             add_task_to_queue(schedule_task_temp)
+            # 立即更新缓存中的目标温度
+            schedule_cache.update_target_temp(name, target_temperature)
             logger.info("status:OK")
-            return "succussed"
+            return {"success": True}
     else:
         print("没有这个客户")
 
@@ -469,7 +475,7 @@ async def set_speed(name, wind_speed):
             logger.info("status:OK")
             # 立即刷新缓存风速，减少前端显示延迟
             schedule_cache.update_speed(name, target_speed)
-            return "succussed"
+            return {"success": True}
     else:
         print("没有这个客户")
 

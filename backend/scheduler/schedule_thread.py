@@ -293,6 +293,10 @@ async def handle_task_queue():
                     user = await User.filter(room_number=room_number).first()
                     if user.AC_bill is None:
                         init_temp[str(room_number)] = room.temperature
+                    
+                    # 立即更新缓存中的开关状态，确保前端能立即看到变化
+                    if user:
+                        schedule_cache.update_is_on(user.name, True)
 
                 case "temperature":
                     # 首先判断请求温度是否在温控范围内，如果不在则取极限值作为目标温度
@@ -333,6 +337,11 @@ async def handle_task_queue():
                         
                         # 保存目标温度，以便关机后再开机时使用
                         last_target_temp[room_number] = target_temp
+                        
+                        # 立即更新缓存中的目标温度，确保前端能立即看到变化
+                        user = await User.filter(room_number=int(room_number)).first()
+                        if user:
+                            schedule_cache.update_target_temp(user.name, target_temp)
                     else:
                         logger.error("AC未打开，请先开空调")
 
@@ -434,6 +443,10 @@ async def handle_task_queue():
                         # 保存累积费用，不清零
                         accumulated_bill[room_number] = schedule_items_dict[str(room_number)].current_bill
                         del schedule_items_dict[str(room_number)]
+                    
+                    # 立即更新缓存中的开关状态，确保前端能立即看到变化
+                    if user:
+                        schedule_cache.update_is_on(user.name, False)
 
                 case _:
                     logger.error(f"unknown op_type: {op_type}")

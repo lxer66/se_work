@@ -178,7 +178,6 @@ export default {
         const tartemp = this.targetTemp;
         request.get(`/opt/set_temp/${userName}/${tartemp}`).then(response_setTemp => {
           if (response_setTemp.success) {
-            this.currentTemp = tartemp; // 更新当前温度
             ElMessage.success('温度设置成功');
           } else {
             ElMessage.error('连接失败：', error);
@@ -192,11 +191,10 @@ export default {
       const userName = this.activeUser;
       if (this.isOn) {
         const tarwind = this.windSpeed;
+        this.currentWindSpeed = tarwind;
         request.get(`/opt/set_wind_speed/${userName}/${tarwind}`).then(response_setWind => {
           if (typeof response_setWind === 'string' || response_setWind.success) {
             ElMessage.success('风速设置成功');
-            // 立即同步前端显示，避免轮询覆盖
-            this.currentWindSpeed = tarwind;
           } else {
             ElMessage.error('连接失败：', error);
           }

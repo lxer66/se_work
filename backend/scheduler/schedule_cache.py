@@ -79,5 +79,26 @@ class ScheduleCache:
                 self.served_clients[user_name].usage_duration = usage_duration
             else:
                 return "当前客户不存在"
+    
+    def get_client(self, user_name):
+        """获取客户缓存信息"""
+        with self.lock:
+            return self.served_clients.get(user_name)
+    
+    def update_is_on(self, user_name, is_on: bool):
+        """更新空调开关状态"""
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].is_on = is_on
+            else:
+                return "当前客户不存在"
+    
+    def update_target_temp(self, user_name, target_temp):
+        """更新目标温度"""
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].target_temp = str(target_temp)
+            else:
+                return "当前客户不存在"
 
 

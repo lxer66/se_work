@@ -43,5 +43,7 @@ class Schedule_cache_item(BaseModel):
     check_in_time: datetime.datetime
     check_out_time: datetime.datetime = None
     usage_duration: datetime.timedelta = None
+    is_on: bool = False  # 空调开关状态
+    target_temp: str = None  # 目标温度
 
 

@@ -228,17 +228,10 @@ async def get_room_info(name: str):
     room = await Room.filter(room_number=int(user_room_number)).first()
     mode = room.mode if room else None
 
-    # 优先从缓存获取空调状态和目标温度（用户操作时立即更新cache）
+    # 完全从缓存获取空调状态和目标温度（用户操作时已立即更新cache，测试文件运行时调度器也会同步更新cache）
     cache_item = schedule_cache.served_clients[name]
-    is_on = cache_item.is_on if hasattr(cache_item, 'is_on') else False
+    is_on = cache_item.is_on  # Pydantic模型，字段始终存在
     target_temp = float(cache_item.target_temp) if cache_item.target_temp else 26.0
-    
-    # 如果cache中没有，再从schedule_items_dict获取（向后兼容）
-    if not is_on and str(user_room_number) in schedule_items_dict:
-        is_on = True
-        item = schedule_items_dict[str(user_room_number)]
-        if item.target_temp:
-            target_temp = float(item.target_temp)
 
     room_info = {
         '房间号': user_room_number,

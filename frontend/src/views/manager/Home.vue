@@ -1,25 +1,25 @@
 <template>
   <div class="monitor">
-    <div class="card control-panel" :class="{ disabled: isSleeping }">
+    <div class="card control-panel">
       <h1>空调控制器</h1>
       <div class="temperature-control">
         <label for="temp">目标温度:</label>
         <div class="temp-input">
-          <input id="temp" type="number" v-model.number="targetTemp" :disabled="isSleeping" @focus="showTooltip('请输入目标温度')" @blur="hideTooltip" />
+            <input id="temp" type="number" v-model.number="targetTemp" @focus="showTooltip('请输入目标温度')" @blur="hideTooltip" />
         </div>
         <span v-if="tooltipVisible" class="tooltip">{{ tooltipText }}</span>
       </div>
       <div class="speed-control">
         <label>风速选择:</label>
         <div class="speed-options">
-          <i class="fas fa-wind" @click="setWindSpeed('low')" :class="{ active: windSpeed === 'low', disabled: isSleeping }" style="font-size: 20px; color: #4caf50;"></i>
-          <i class="fas fa-wind" @click="setWindSpeed('medium')" :class="{ active: windSpeed === 'medium', disabled: isSleeping }" style="font-size: 24px; color: #ffeb3b;"></i>
-          <i class="fas fa-wind" @click="setWindSpeed('high')" :class="{ active: windSpeed === 'high', disabled: isSleeping }" style="font-size: 28px; color: #f44336;"></i>
+           <i class="fas fa-wind" @click="setWindSpeed('low')" :class="{ active: windSpeed === 'low' }" style="font-size: 20px; color: #4caf50;"></i>
+           <i class="fas fa-wind" @click="setWindSpeed('medium')" :class="{ active: windSpeed === 'medium' }" style="font-size: 24px; color: #ffeb3b;"></i>
+           <i class="fas fa-wind" @click="setWindSpeed('high')" :class="{ active: windSpeed === 'high' }" style="font-size: 28px; color: #f44336;"></i>
         </div>
       </div>
       <div class="mode-control">
         <label>空调模式:</label>
-        <select v-model="acMode" @change="updateMode" :disabled="isSleeping">
+        <select v-model="acMode" @change="updateMode">
           <option value="" disabled>请选择模式</option>
           <option value="cold">制冷</option>
           <option value="warm">制热</option>
@@ -28,26 +28,49 @@
       <div class="power-switch">
         <label for="power">空调开关:</label>
         <label class="switch">
-          <input type="checkbox" id="power" v-model="isOn" :disabled="isSleeping">
+            <input type="checkbox" id="power" v-model="isOn">
           <span class="slider round"></span>
         </label>
       </div>
-      <button :disabled="isSleeping" @click="updateStatus">手动更新空调状态</button>
+        <button @click="updateStatus">手动更新空调状态</button>
     </div>
     <div class="card room-status">
       <h1>房间状态</h1>
       <div class="status-info">
         <div>房间ID: {{ roomId }}</div>
-        <div>休眠状态:
-          <label class="switch">
-            <input type="checkbox" v-model="isSleeping">
-            <span class="slider round"></span>
-          </label>
-        </div>
         <div>当前温度: {{ currentTemp.toFixed(1) }}</div>
         <div>当前风速: {{ currentWindSpeed }}</div>
         <div>累积费用: {{ cumulativeCost.toFixed(2) }}</div>
         <div>空调模式: {{ acMode ? (acMode === 'cold' ? '冷' : '热') : '未设置' }}</div>
+      </div>
+    </div>
+    <div class="card dining-panel">
+      <h1>客房餐饮服务</h1>
+      <div class="menu-items">
+        <div class="menu-item" v-for="item in menuItems" :key="item.id">
+          <div class="item-image">
+            <img :src="item.image" :alt="item.name" />
+          </div>
+          <div class="item-info">
+            <h3>{{ item.name }}</h3>
+            <p class="item-desc">{{ item.description }}</p>
+            <div class="item-footer">
+              <span class="item-price">¥{{ item.price.toFixed(2) }}</span>
+              <div class="quantity-control">
+                <button @click="decreaseQuantity(item)" :disabled="item.quantity <= 0">-</button>
+                <span class="quantity">{{ item.quantity }}</span>
+                <button @click="increaseQuantity(item)">+</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="dining-summary">
+        <div class="total-amount">
+          <span>餐饮总计：</span>
+          <span class="total-price">¥{{ totalDiningCost.toFixed(2) }}</span>
+        </div>
+        <button class="order-btn" @click="submitOrder" :disabled="totalDiningCost === 0">确认订餐</button>
       </div>
     </div>
   </div>
@@ -56,6 +79,9 @@
 <script>
 import request from '@/utils/request.js';
 import { ElMessage } from 'element-plus';
+import steakImg from '@/assets/imgs/steak.png';
+import pastaImg from '@/assets/imgs/pasta.png';
+import friedRiceImg from '@/assets/imgs/fried_rice.png';
 
 export default {
   data() {
@@ -68,12 +94,37 @@ export default {
       isOn: false,
       cumulativeCost: 0,
       acMode: '',
-      isSleeping: false,
       tempInterval: null,
       activeUser: '',
       tooltipVisible: false,
       tooltipText: '',
       isPollingUpdate: false,
+      menuItems: [
+        {
+          id: 1,
+          name: '精选牛排套餐',
+          description: '澳洲进口牛排，配时令蔬菜和土豆泥，肉质鲜嫩多汁，让您享受星级美食体验',
+          price: 128.00,
+          quantity: 0,
+          image: steakImg
+        },
+        {
+          id: 2,
+          name: '意式番茄肉酱面',
+          description: '精选意大利面配自制番茄肉酱，浓郁醇香，配以新鲜罗勒叶，经典意式风味',
+          price: 58.00,
+          quantity: 0,
+          image: pastaImg
+        },
+        {
+          id: 3,
+          name: '黄金炒饭',
+          description: '港式炒饭，粒粒分明，配虾仁、火腿、青豆，营养均衡，回味无穷',
+          price: 38.00,
+          quantity: 0,
+          image: friedRiceImg
+        }
+      ],
     };
   },
   mounted() {
@@ -211,22 +262,52 @@ export default {
       this.tooltipVisible = false;
     },
     setWindSpeed(speed) {
-      if (!this.isSleeping) {
-        this.windSpeed = speed;
-        this.currentWindSpeed = speed; // 立即更新前端显示的风速
-        this.setTargetWind(); // 确保在设置风速时调用后端接口
-        ElMessage.success(`风速设置为${speed === 'low' ? '低' : speed === 'medium' ? '中' : '高'}`);
+      this.windSpeed = speed;
+      this.currentWindSpeed = speed; // 立即更新前端显示的风速
+      this.setTargetWind(); // 确保在设置风速时调用后端接口
+      ElMessage.success(`风速设置为${speed === 'low' ? '低' : speed === 'medium' ? '中' : '高'}`);
+    },
+    increaseQuantity(item) {
+      item.quantity++;
+    },
+    decreaseQuantity(item) {
+      if (item.quantity > 0) {
+        item.quantity--;
       }
+    },
+    submitOrder() {
+      const userName = this.activeUser;
+      const orderItems = this.menuItems.filter(item => item.quantity > 0).map(item => ({
+        name: item.name,
+        price: item.price,
+        quantity: item.quantity
+      }));
+      
+      if (orderItems.length === 0) {
+        ElMessage.warning('请至少选择一道菜品');
+        return;
+      }
+
+      const totalAmount = this.totalDiningCost;
+      
+      request.post('/opt/order_dining', {
+        user_name: userName,
+        items: orderItems,
+        total_amount: totalAmount
+      }).then(response => {
+        if (response.success) {
+          ElMessage.success(`订餐成功！总计：¥${totalAmount.toFixed(2)}`);
+          // 重置数量
+          this.menuItems.forEach(item => item.quantity = 0);
+        } else {
+          ElMessage.error(response.message || '订餐失败');
+        }
+      }).catch(error => {
+        ElMessage.error('订餐失败：' + error.message);
+      });
     },
   },
   watch: {
-    isSleeping(newVal) {
-      if (newVal) {
-        this.windSpeed = 'medium';
-        this.targetTemp = 28;
-        this.power_off();
-      }
-    },
     isOn(newVal) {
       if (this.isPollingUpdate) return;
       if (newVal) {
@@ -249,8 +330,10 @@ export default {
     },
   },
   computed: {
-    isDisabled() {
-      return this.isSleeping;
+    totalDiningCost() {
+      return this.menuItems.reduce((total, item) => {
+        return total + (item.price * item.quantity);
+      }, 0);
     }
   }
 };
@@ -260,7 +343,7 @@ export default {
 .monitor {
   display: flex;
   justify-content: space-around;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 40px;
   padding: 40px;
   background: linear-gradient(135deg, #e0e7ff, #c7d2fe);
@@ -272,7 +355,9 @@ export default {
   background: #ffffff;
   border-radius: 20px;
   padding: 30px;
-  width: 400px;
+  flex: 1;
+  min-width: 380px;
+  max-width: 420px;
   box-shadow: 0 15px 30px rgba(0, 0, 0, 0.1);
   text-align: center;
   transition: transform 0.3s ease, box-shadow 0.3s ease;
@@ -284,7 +369,7 @@ export default {
 }
 
 .card h1 {
-  font-size: 28px;
+  font-size: 32px;
   font-weight: bold;
   margin-bottom: 25px;
   color: #1e3a8a;
@@ -292,7 +377,7 @@ export default {
 }
 
 .card div {
-  font-size: 18px;
+  font-size: 20px;
   margin-bottom: 15px;
   color: #374151;
   font-family: 'Roboto', sans-serif;
@@ -398,5 +483,153 @@ input:checked + .slider:before {
   font-size: 14px;
   white-space: nowrap;
   z-index: 10;
+}
+
+/* 点餐面板样式 */
+.dining-panel {
+  width: auto;
+  flex: 1;
+  min-width: 380px;
+  max-width: 420px;
+  max-height: 800px;
+  overflow-y: auto;
+}
+
+.menu-items {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+.menu-item {
+  display: flex;
+  gap: 15px;
+  background: #f8f9fa;
+  padding: 15px;
+  border-radius: 12px;
+  transition: all 0.3s ease;
+  text-align: left;
+}
+
+.menu-item:hover {
+  background: #e9ecef;
+  transform: translateX(5px);
+}
+
+.item-image {
+  flex-shrink: 0;
+  width: 120px;
+  height: 90px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.item-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.item-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.item-info h3 {
+  font-size: 18px;
+  font-weight: bold;
+  color: #1e3a8a;
+  margin: 0 0 8px 0;
+}
+
+.item-desc {
+  font-size: 13px;
+  color: #6b7280;
+  line-height: 1.5;
+  margin: 0 0 10px 0;
+}
+
+.item-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.item-price {
+  font-size: 20px;
+  font-weight: bold;
+  color: #ef4444;
+}
+
+.quantity-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.quantity-control button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 18px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quantity-control button:disabled {
+  background: #d1d5db;
+  cursor: not-allowed;
+}
+
+.quantity-control .quantity {
+  min-width: 30px;
+  text-align: center;
+  font-weight: bold;
+  font-size: 16px;
+  color: #1e3a8a;
+}
+
+.dining-summary {
+  border-top: 2px solid #e5e7eb;
+  padding-top: 20px;
+  margin-top: 20px;
+}
+
+.total-amount {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 15px;
+  font-size: 18px;
+  font-weight: bold;
+}
+
+.total-price {
+  font-size: 24px;
+  color: #ef4444;
+}
+
+.order-btn {
+  width: 100%;
+  padding: 15px;
+  font-size: 18px;
+  font-weight: bold;
+  background: linear-gradient(135deg, #10b981, #34d399);
+  border-radius: 12px;
+}
+
+.order-btn:hover {
+  background: linear-gradient(135deg, #059669, #10b981);
+}
+
+.order-btn:disabled {
+  background: #d1d5db;
+  cursor: not-allowed;
+  transform: none;
 }
 </style>

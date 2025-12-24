@@ -22,6 +22,9 @@
         <el-form-item label="每日房费" prop="amount">
           <el-input-number v-model="data.checkinForm.amount" :min="0" :step="50" />
         </el-form-item>
+        <el-form-item label="押金" prop="deposit">
+          <el-input-number v-model="data.checkinForm.deposit" :min="0" :step="50" />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="submitCheckin">确认入住</el-button>
         </el-form-item>
@@ -46,6 +49,8 @@
         <el-table-column label="离开时间" prop="out_time"></el-table-column>
         <el-table-column label="空调总费用" prop="ac_cost" width="100"></el-table-column>
         <el-table-column label="住宿总费用" prop="accommodation_cost" width="100"></el-table-column>
+        <el-table-column label="餐饮总费用" prop="dining_cost" width="100"></el-table-column>
+        <el-table-column label="押金" prop="deposit" width="90"></el-table-column>
 
         <el-table-column label="操作" align="center" width="500">
           <template #default="{ row }">
@@ -122,6 +127,7 @@ const checkinRules = {
   room: [{ required: true, message: '请选择房间', trigger: 'change' }],
   days: [{ type: 'number', required: true, message: '请输入入住天数', trigger: 'change' }],
   amount: [{ type: 'number', required: true, message: '请输入每日房费', trigger: 'change' }],
+  deposit: [{ type: 'number', required: true, message: '请输入押金', trigger: 'change' }],
 };
 
 const totalData = ref([]);
@@ -143,6 +149,7 @@ const data = reactive({
     room: '',
     days: 1,
     amount: 0,
+    deposit: 0,
   },
 });
 
@@ -158,6 +165,7 @@ const submitCheckin = () => {
         room_number: Number(data.checkinForm.room),
         amount: data.checkinForm.amount,
         stay_duration: data.checkinForm.days,
+        deposit: data.checkinForm.deposit,
       });
 
       if (response && response.status === 'OK') {
@@ -184,7 +192,9 @@ const fetchAllBills = async () => {
       in_time: value['入住时间'],  // 入住时间
       out_time: value['离开时间'] || 'N/A',  // 离开时间，如果没有则为 'N/A'
       ac_cost: value['空调总费用'] || 'N/A',  // 空调费用，如果没有则为 'N/A'
-      accommodation_cost: value['住宿总费用'] || 'N/A'  // 住宿费用，如果没有则为 'N/A'
+      accommodation_cost: value['住宿总费用'] || 'N/A',  // 住宿费用，如果没有则为 'N/A'
+      dining_cost: value['餐饮总费用'] || 0,  // 餐饮费用
+      deposit: value['押金'] || 0  // 押金
     }));
     totalData.value = formattedBills;  // 更新表格数据
     handleCurrentChange(data.pageNum);  // 刷新当前页的数据

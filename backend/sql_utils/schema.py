@@ -15,6 +15,8 @@ class User(Model):
     check_out_time = fields.DatetimeField(null=True)
     AC_bill = fields.FloatField(null=True)
     Accommodation_bill = fields.FloatField(null=True)
+    dining_bill = fields.FloatField(null=True, default=0.0)  # 餐饮费用
+    deposit = fields.FloatField(null=True, default=0.0)  # 押金
 
 
 class Room(Model):

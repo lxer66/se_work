@@ -104,6 +104,7 @@ class CheckInRequest(BaseModel):
     room_number: int
     amount: float
     stay_duration: int
+    deposit: float
 
 
 @app.get("/")
@@ -137,6 +138,7 @@ async def frontdesk_checkin(payload: CheckInRequest):
     check_in_time = datetime.datetime.now().replace(microsecond=0)
     estimated_check_out = check_in_time + datetime.timedelta(days=payload.stay_duration)
     accommodation_total = round(float(payload.amount) * payload.stay_duration, 2)
+    deposit_amount = float(payload.deposit)
 
     client_id += 1
     existing_user = await User.filter(name=payload.name).first()
@@ -147,7 +149,9 @@ async def frontdesk_checkin(payload: CheckInRequest):
             check_in_time=check_in_time,
             check_out_time=estimated_check_out,
             AC_bill=0.0,
-            Accommodation_bill=accommodation_total
+            Accommodation_bill=accommodation_total,
+            dining_bill=0.0,
+            deposit=deposit_amount
         )
         user = await User.filter(id=existing_user.id).first()
     else:
@@ -158,7 +162,9 @@ async def frontdesk_checkin(payload: CheckInRequest):
             check_in_time=check_in_time,
             check_out_time=estimated_check_out,
             AC_bill=0.0,
-            Accommodation_bill=accommodation_total
+            Accommodation_bill=accommodation_total,
+            dining_bill=0.0,
+            deposit=deposit_amount
         )
 
     await Room.filter(room_number=payload.room_number).update(
@@ -174,9 +180,11 @@ async def frontdesk_checkin(payload: CheckInRequest):
         room_number_str=str(payload.room_number),
         user_name=user.name,
         temperature="26",
-        check_in_time=check_in_time
+        check_in_time=check_in_time,
+        deposit=deposit_amount
     )
     schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+    schedule_cache.update_deposit(user.name, deposit_amount)
 
     return {"status": "OK", "room": payload.room_number, "planned_check_out": estimated_check_out}
 
@@ -201,10 +209,13 @@ async def login(name: str):
             room_number_str=str(room.room_number),
             user_name=name,
             temperature=str(temp_value),
-            check_in_time=check_in_time
+            check_in_time=check_in_time,
+            deposit=user.deposit or 0.0
         )
         if user.Accommodation_bill is not None:
             schedule_cache.update_Accommodation_bill(name, user.Accommodation_bill)
+        if user.deposit is not None:
+            schedule_cache.update_deposit(name, user.deposit)
 
     return {"status": "OK", "room": room.room_number}
 
@@ -241,7 +252,8 @@ async def get_room_info(name: str):
         '累积费用': cache_item.AC_bill if cache_item.AC_bill is not None else 0.0,
         '空调模式': mode,
         '空调状态': is_on,
-        '目标温度': target_temp
+        '目标温度': target_temp,
+        '餐饮费用': cache_item.dining_bill if hasattr(cache_item, 'dining_bill') else 0.0
     }
     return JSONResponse(content=room_info)
 
@@ -473,6 +485,37 @@ async def set_speed(name, wind_speed):
         print("没有这个客户")
 
 
+class OrderDiningRequest(BaseModel):
+    user_name: str
+    items: list
+    total_amount: float
+
+
+@app.post("/opt/order_dining")
+async def order_dining(payload: OrderDiningRequest):
+    """
+    用户订餐接口
+    """
+    user = await User.filter(name=payload.user_name).first()
+    if not user:
+        return {"success": False, "message": "用户不存在"}
+    
+    # 更新数据库中的餐饮费用
+    if user.dining_bill is None:
+        await User.filter(name=payload.user_name).update(dining_bill=payload.total_amount)
+    else:
+        await User.filter(name=payload.user_name).update(
+            dining_bill=user.dining_bill + payload.total_amount
+        )
+    
+    # 更新缓存
+    schedule_cache.update_dining_bill(payload.user_name, 
+                                     (user.dining_bill or 0) + payload.total_amount)
+    
+    logger.info(f"用户 {payload.user_name} 订餐成功，金额：{payload.total_amount}")
+    return {"success": True, "message": "订餐成功"}
+
+
 # 前台页面请求
 @app.get("/all_bill")
 async def get_all_bill():
@@ -488,7 +531,9 @@ async def get_all_bill():
             "入住时间": user.check_in_time,
             "离开时间": user.check_out_time,
             "空调总费用": user.AC_bill,
-            "住宿总费用": user.Accommodation_bill
+            "住宿总费用": user.Accommodation_bill,
+            "餐饮总费用": user.dining_bill if hasattr(user, 'dining_bill') else 0.0,
+            "押金": user.deposit if hasattr(user, 'deposit') else 0.0
         }
     return bills
 
@@ -567,7 +612,9 @@ async def export_all_bill():
             "入住时间": check_in_time,
             "离开时间": check_out_time,
             "空调总费用": user.AC_bill,
-            "住宿总费用": user.Accommodation_bill
+            "住宿总费用": user.Accommodation_bill,
+            "餐饮总费用": user.dining_bill if user.dining_bill else 0.0,
+            "押金": user.deposit if hasattr(user, 'deposit') else 0.0
         }
         bills.append(bill)
     try:

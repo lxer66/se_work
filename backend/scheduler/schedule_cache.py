@@ -13,14 +13,15 @@ class ScheduleCache:
         self.served_clients = {}
         self.lock = threading.Lock()
 
-    def add_client(self, room_number_str, user_name, temperature, check_in_time):
+    def add_client(self, room_number_str, user_name, temperature, check_in_time, deposit: float = 0.0):
         with self.lock:
             if room_number_str not in self.served_clients:
                 item = Schedule_cache_item(
                     room_number=room_number_str,
                     user_name=user_name,
                     temperature=str(temperature),
-                    check_in_time=check_in_time
+                    check_in_time=check_in_time,
+                    deposit=deposit
                 )
                 self.served_clients[user_name] = item
                 return True
@@ -100,5 +101,19 @@ class ScheduleCache:
                 self.served_clients[user_name].target_temp = str(target_temp)
             else:
                 return "当前客户不存在"
+    
+    def update_dining_bill(self, user_name, dining_bill):
+        """更新餐饮费用"""
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].dining_bill = dining_bill
+            else:
+                return "当前客户不存在"
 
-
+    def update_deposit(self, user_name, deposit: float):
+        """更新押金"""
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].deposit = deposit
+            else:
+                return "当前客户不存在"

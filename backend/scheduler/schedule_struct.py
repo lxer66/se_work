@@ -45,5 +45,7 @@ class Schedule_cache_item(BaseModel):
     usage_duration: datetime.timedelta = None
     is_on: bool = False  # 空调开关状态
     target_temp: str = None  # 目标温度
+    dining_bill: float = 0.0  # 餐饮费用
+    deposit: float = 0.0  # 押金
 
 

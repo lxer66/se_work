@@ -1,9 +1,10 @@
 from typing import Union
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import uvicorn
 import threading
+import asyncio
 from loguru import logger
 import pandas as pd
 import datetime
@@ -795,6 +796,31 @@ async def export_schedule_records():
     except Exception as e:
         logger.error(f"Export schedule records failed: {e}")
         return {"status": "error", "message": f"导出失败: {str(e)}"}
+
+
+@app.get("/test/start_sync")
+async def start_test_sync():
+    """启动测试同步模式：开启记录并等待调度步完成信号。"""
+    start_recording()
+    schedule_thread.enable_test_sync()
+    return {"status": "success", "message": "测试同步模式已开启"}
+
+
+@app.get("/test/wait_step")
+async def wait_step_signal(timeout: float = 40.0):
+    """等待调度器完成一步后返回信号，供测试文件读取下一步操作。"""
+    step_no = await schedule_thread.wait_for_step_signal_async(timeout)
+    if step_no is None:
+        raise HTTPException(status_code=504, detail="等待调度信号超时")
+    return {"status": "ready", "step": step_no}
+
+
+@app.get("/test/stop_sync")
+async def stop_test_sync():
+    """关闭测试同步模式并停止记录。"""
+    schedule_thread.disable_test_sync()
+    stop_recording()
+    return {"status": "success", "message": "测试同步模式已关闭"}
 
 
 @app.get("/start_recording")

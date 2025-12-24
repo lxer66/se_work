@@ -1,5 +1,4 @@
 import requests
-import time
 import asyncio
 
 
@@ -129,7 +128,8 @@ async def check_in_users(mode):
             "password": f"{i}",
             "room_number": room_number,
             "amount": 100.0,
-            "stay_duration": 1
+            "stay_duration": 1,
+            "deposit": 0.0
         }
         try:
             res = requests.post('http://127.0.0.1:8000/checkin', json=checkin_payload)
@@ -155,46 +155,46 @@ async def check_in_users(mode):
 async def run_test_cases():
     # 先办理入住和设置模式
     await check_in_users('warm')
+    # 开启同步模式并启动记录
+    requests.get('http://127.0.0.1:8000/test/start_sync')
+    print("已开启测试同步模式，等待后端信号")
 
-    # 开始记录
-    requests.get('http://127.0.0.1:8000/start_recording')
-    print("已开始记录时间步")
-    
-    # 等待11秒，确保至少有一个完整的时间步被执行来跳过初始状态
-    time.sleep(11)
-    
     step = 0  # 当前步骤
     max_steps = len(test_case_steps)  # 测试用例的步骤总数
-    
+
     while step < max_steps:
-        # 先等待10秒，让调度线程记录当前状态
-        time.sleep(10)
-        
+        resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
+        if resp.status_code != 200:
+            raise RuntimeError(f"等待后端时间步信号失败: {resp.text}")
+        backend_step = resp.json().get('step')
+        print(f"后端完成第 {backend_step} 个时间片，执行测试步骤 {step + 1}")
+
         current_step = test_case_steps[step]
-        
-        # 然后执行操作
-        if current_step is not None:
-            if isinstance(current_step, list):  # 如果当前步骤是一个列表，遍历执行所有操作
+
+        if current_step:
+            if isinstance(current_step, list):  # 当前步骤是多个操作
                 for sub_step in current_step:
                     room_id, operation, *params = sub_step
                     await execute_test_step(room_id, operation, *params)
-            else:  # 如果当前步骤只有一个操作，直接执行
+            else:  # 单个操作
                 room_id, operation, *params = current_step
                 await execute_test_step(room_id, operation, *params)
-        
+
         print(f"Step {step} executed")
         step += 1
-    
-    # 最后再等待10秒，让最后一个操作的效果被记录
-    time.sleep(10)
-    
-    # 停止记录
-    requests.get('http://127.0.0.1:8000/stop_recording')
-    print("已停止记录时间步")
-    
+
+    # 再等待一次信号，确保最后一个时间片写入完成
+    resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
+    if resp.status_code != 200:
+        raise RuntimeError(f"等待最终时间步信号失败: {resp.text}")
+
     # 导出Excel
     requests.get('http://127.0.0.1:8000/export_schedule_records')
     print("已导出调度记录")
+
+    # 关闭同步模式
+    requests.get('http://127.0.0.1:8000/test/stop_sync')
+    print("已停止测试同步模式")
 
 
 if __name__ == '__main__':

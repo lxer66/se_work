@@ -3,6 +3,8 @@ import datetime
 from collections import deque
 import asyncio
 import threading
+import time
+import math
 from decimal import Decimal
 from tortoise.functions import Sum
 from loguru import logger
@@ -133,7 +135,7 @@ bill_rate = {'low': 0.33, 'medium': 0.5, 'high': 1}  # 风速费率字典
 # 风速对应的温度变化速率（每10秒变化的温度）
 temp_change_rate = {'low': 0.33, 'medium': 0.5, 'high': 1.0}
 
-time_slot = 15   # 时间片轮转调度中的等待时间，只要大于，小于20均可
+time_slot = 10   # 时间片轮转调度中的等待时间，严格按10s时间片
 
 scheduler = schedule()  # 调度器实例
 schedule_cache = ScheduleCache()  # 缓存实例
@@ -142,6 +144,11 @@ schedule_cache = ScheduleCache()  # 缓存实例
 step_records = []  # 用于记录每个时间步的状态
 current_step = 0  # 当前时间步计数器
 is_recording = False  # 是否正在记录的标志
+
+# 测试同步信号控制
+test_sync_mode = False  # 是否开启测试文件与调度器的同步
+step_ready_event = threading.Event()  # 用于向测试文件发送“下一步可读”信号
+test_step_counter = 0  # 记录已经完成的时间步编号（与调度步保持一致）
 
 
 def add_task_to_queue(task: ScheduleTask):
@@ -152,6 +159,36 @@ def add_task_to_queue(task: ScheduleTask):
     """
     with task_queue_lock:  # 加锁
         schedule_task_queue.append(task)  # 添加任务到队列
+
+
+def enable_test_sync():
+    """开启测试同步模式，并清空步进信号。"""
+    global test_sync_mode, test_step_counter
+    test_sync_mode = True
+    test_step_counter = 0
+    step_ready_event.clear()
+
+
+def disable_test_sync():
+    """关闭测试同步模式并清空信号。"""
+    global test_sync_mode
+    test_sync_mode = False
+    step_ready_event.clear()
+
+
+def wait_for_step_signal(timeout: float = 30.0):
+    """阻塞等待调度器完成一步后发出的信号。"""
+    signaled = step_ready_event.wait(timeout)
+    if not signaled:
+        return None
+    step_ready_event.clear()
+    return test_step_counter
+
+
+async def wait_for_step_signal_async(timeout: float = 30.0):
+    """异步封装，便于在FastAPI端等待同步信号。"""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, wait_for_step_signal, timeout)
 
 
 async def add_record(item: ScheduleItem, event: str, *params):
@@ -182,15 +219,17 @@ async def add_record(item: ScheduleItem, event: str, *params):
                                         event=event)
             return
         # 对于其他情况，生成以下详单
-        duration = item.serving_end_time - item.serving_start_time
+        raw_duration = item.serving_end_time - item.serving_start_time
+        duration_seconds = int(math.ceil(raw_duration.total_seconds() / 10) * 10) if raw_duration else 0
+        amount = (duration_seconds / 10) * bill_rate[serving_speed]
         await DetailedRecord.create(user_name=user_name,
                                     room_number=room_number,
                                     serving_speed=serving_speed,
                                     request_time=item.request_time,
                                     start_time=item.serving_start_time,
                                     end_time=item.serving_end_time,
-                                    duration=duration.total_seconds(),
-                                    amount=round(duration.total_seconds() / 10) * bill_rate[serving_speed],
+                        duration=duration_seconds,
+                        amount=amount,
                                     Fee_rate=bill_rate[serving_speed],
                                     event=event)
         return
@@ -859,12 +898,14 @@ def start_recording():
     """
     开始记录时间步
     """
-    global is_recording, step_records, current_step, schedule_items_dict, accumulated_bill, last_step_temp, last_step_state
+    global is_recording, step_records, current_step, schedule_items_dict, accumulated_bill, last_step_temp, last_step_state, test_step_counter
     is_recording = True
     step_records = []  # 清空之前的记录
     current_step = -1  # 重置步数，从-1开始以便跳过第一次无意义的记录
     last_step_temp = {}  # 清空上一步温度记录
     last_step_state = {}  # 清空上一步状态记录
+    test_step_counter = 0
+    step_ready_event.clear()
     
     # 重置所有房间的当前费用，避免记录之前的费用累加
     for item in list(schedule_items_dict.values()):
@@ -887,7 +928,7 @@ def stop_recording():
 
 
 async def step():
-    global last_step_state
+    global last_step_state, test_step_counter
     
     # 0. 在修改任何状态之前,先保存当前所有房间的状态(作为本step的"上一步状态")
     # 这样可以确保record_step_status()中使用的是step开始前的状态,而不是change_room_temperature()修改后的状态
@@ -921,20 +962,25 @@ async def step():
     # 7. 查询队列
     scheduler.query_serving_queue()
 
+    # 8. 通知测试脚本本轮时间步已完成，可读取下一步操作
+    if test_sync_mode:
+        test_step_counter = max(current_step, 0)
+        step_ready_event.set()
+
 
 def scheduler_thread_func():
-    global last_step_time
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
-    last_step_time = datetime.datetime.now()
 
     try:
         while not stop_event.is_set():
-            signal = need_step()
-            if signal:
-                loop.run_until_complete(step())
-            else:
-                loop.run_until_complete(asyncio.sleep(10))
+            start_ts = time.time()
+            loop.run_until_complete(step())
+            elapsed = time.time() - start_ts
+            wait_time = max(0, 10 - elapsed)
+            # 若收到停止信号则提前跳出
+            if stop_event.wait(wait_time):
+                break
     finally:
         # 导出记录到Excel
         export_step_records_to_excel()

@@ -1,59 +1,46 @@
 <template>
   <div class="container">
-    <div
-      v-for="room in rooms"
-      :key="room.id"
-      class="card room-card"
-      v-loading="room.loading"
-    >
-      <div class="room-header">
-        <div class="room-title">房间 {{ room.id }}</div>
-        <div class="room-nav">
-          <el-button class="nav-btn" @click="changeDay(room.id, -1)">&lt;</el-button>
-          <div class="room-date">{{ room.date }}</div>
-          <el-button class="nav-btn" @click="changeDay(room.id, +1)">&gt;</el-button>
-        </div>
+    <div class="card controls">
+      <div class="controls-left">
+        <div class="label">选择日期</div>
+        <el-date-picker
+          v-model="selectedDate"
+          type="date"
+          value-format="YYYY-MM-DD"
+          format="YYYY-MM-DD"
+          placeholder="请选择日期"
+        />
       </div>
+      <div class="controls-right">
+        <el-button type="primary" @click="fetchDailyReport" :loading="loading">获取日报表</el-button>
+      </div>
+    </div>
 
-      <div class="room-body">
-        <div class="metric">
-          <div class="label">空调总费用</div>
-          <div class="value">￥{{ room.data.total_fee }}</div>
-        </div>
-        <div class="metric">
-          <div class="label">服务时长(分钟)</div>
-          <div class="value">{{ room.data.total_duration_minutes }}</div>
-        </div>
-        <div class="metric">
-          <div class="label">调度次数</div>
-          <div class="value">{{ room.data.dispatch_count }}</div>
-        </div>
-      </div>
+    <div class="card">
+      <el-table :data="tableData" style="width: 100%" v-loading="loading">
+        <el-table-column prop="room" label="房间号" width="120" />
+        <el-table-column prop="total_fee" label="空调总费用" />
+        <el-table-column prop="total_duration_minutes" label="服务时长(分钟)" />
+        <el-table-column prop="dispatch_count" label="调度次数" />
+      </el-table>
     </div>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive } from 'vue'
+import { onMounted, ref } from 'vue'
 import request from '@/utils/request'
 import { ElMessage } from 'element-plus'
 
-const ROOM_IDS = ['101', '102', '103', '104', '105']
-
-const rooms = reactive(
-  ROOM_IDS.map((id) => ({
-    id,
-    date: '',
-    loading: false,
-    data: {
-      total_fee: '0.00',
-      total_duration_minutes: 0,
-      dispatch_count: 0,
-    },
-  }))
-)
-
-const dailyCache = new Map()
+const selectedDate = ref('')
+const loading = ref(false)
+const tableData = ref([
+  { room: '101', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+  { room: '102', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+  { room: '103', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+  { room: '104', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+  { room: '105', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+])
 
 const formatDate = (d) => {
   const year = d.getFullYear()
@@ -62,71 +49,53 @@ const formatDate = (d) => {
   return `${year}-${month}-${day}`
 }
 
-const addDays = (dateStr, delta) => {
-  const d = new Date(`${dateStr}T00:00:00`)
-  d.setDate(d.getDate() + delta)
-  return formatDate(d)
-}
-
-const fetchDaily = async (dateStr) => {
-  if (dailyCache.has(dateStr)) {
-    return dailyCache.get(dateStr)
+const normalizeRows = (rows) => {
+  const base = {
+    '101': { room: '101', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+    '102': { room: '102', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+    '103': { room: '103', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+    '104': { room: '104', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
+    '105': { room: '105', total_fee: '0.00', total_duration_minutes: 0, dispatch_count: 0 },
   }
-  const res = await request.get('/report/daily', { params: { date: dateStr } })
-  const map = {}
-  for (const id of ROOM_IDS) {
-    map[id] = {
-      total_fee: '0.00',
-      total_duration_minutes: 0,
-      dispatch_count: 0,
+
+  for (const r of rows || []) {
+    const room = String(r.room)
+    if (!base[room]) continue
+    base[room] = {
+      room,
+      total_fee: Number(r.total_fee || 0).toFixed(2),
+      // 规则：10s 计 1min
+      total_duration_minutes: Math.round(Number(r.total_duration || 0) / 10),
+      dispatch_count: Number(r.dispatch_count || 0),
     }
   }
-  for (const item of res || []) {
-    const roomId = String(item.room)
-    if (!map[roomId]) continue
-    map[roomId] = {
-      total_fee: Number(item.total_fee || 0).toFixed(2),
-      total_duration_minutes: Math.round((item.total_duration || 0) / 60),
-      dispatch_count: item.dispatch_count || 0,
-    }
-  }
-  dailyCache.set(dateStr, map)
-  return map
+
+  return Object.values(base)
 }
 
-const refreshRoom = async (roomId) => {
-  const room = rooms.find((r) => r.id === roomId)
-  if (!room) return
-
-  room.loading = true
+const fetchDailyReport = async () => {
+  if (!selectedDate.value) {
+    ElMessage.warning('请选择日期')
+    return
+  }
+  loading.value = true
   try {
-    const daily = await fetchDaily(room.date)
-    room.data = daily[roomId] || {
-      total_fee: '0.00',
-      total_duration_minutes: 0,
-      dispatch_count: 0,
+    const res = await request.get('/report/daily', { params: { date: selectedDate.value } })
+    if (res?.status === 400) {
+      ElMessage.error(res.message || '日期格式错误')
+      return
     }
+    tableData.value = normalizeRows(res)
   } catch (e) {
     console.error(e)
-    ElMessage.error('加载日报表失败')
+    ElMessage.error('获取日报表失败')
   } finally {
-    room.loading = false
+    loading.value = false
   }
 }
 
-const changeDay = async (roomId, delta) => {
-  const room = rooms.find((r) => r.id === roomId)
-  if (!room || !room.date) return
-  room.date = addDays(room.date, delta)
-  await refreshRoom(roomId)
-}
-
-onMounted(async () => {
-  const today = formatDate(new Date())
-  for (const room of rooms) {
-    room.date = today
-  }
-  await Promise.all(rooms.map((r) => refreshRoom(r.id)))
+onMounted(() => {
+  selectedDate.value = formatDate(new Date())
 })
 </script>
 
@@ -145,57 +114,26 @@ onMounted(async () => {
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.1);
 }
 
-.room-header {
+.controls {
   display: flex;
+  align-items: flex-end;
   justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
+  gap: 16px;
 }
 
-.room-title {
-  font-size: 18px;
-  font-weight: 700;
-  color: #222;
+.controls-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.room-nav {
+.controls-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.nav-btn {
-  padding: 0 10px;
-}
-
-.room-date {
-  min-width: 110px;
-  text-align: center;
-  color: #333;
-  font-size: 14px;
-}
-
-.room-body {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-
-.metric {
-  background: #f8f8ff;
-  border-radius: 12px;
-  padding: 12px;
 }
 
 .label {
   color: #666;
   font-size: 13px;
-}
-
-.value {
-  margin-top: 6px;
-  color: #111;
-  font-size: 18px;
-  font-weight: 700;
 }
 </style>

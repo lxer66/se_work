@@ -188,11 +188,15 @@ class schedule:
                 self.serving_queue = [x for x in self.serving_queue if x != serving_room]
 
             if serving_room in schedule_items_dict:
-                schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
-                # 详单仅记录四类用户操作：开机/关机/调温/调风
-                # 调度导致的出队不写入详单
-                schedule_items_dict[serving_room].state = 'waiting'
+                now_ts = datetime.datetime.now().replace(microsecond=0)
+                item = schedule_items_dict[serving_room]
+                item.serving_end_time = now_ts
+                item.waiting_start_time = now_ts
+                # 被调度出服务队列（中断服务）：结束当前服务段（延迟到本step计费后落库）
+                if item.state == 'running' and item.serving_start_time:
+                    _enqueue_end_segment(str(serving_room), "scheduled", now_ts, now_ts)
+                item.state = 'waiting'
+                _clear_segment(str(serving_room))
 
             # 由服务队列进入等待队列：等待时长清零，从下一个时间步开始累加
             room_wait_time[str(serving_room)] = 0
@@ -205,6 +209,29 @@ class schedule:
             schedule_items_dict[waiting_room].state = "running"
             schedule_items_dict[waiting_room].waiting_end_time = datetime.datetime.now().replace(microsecond=0)
             schedule_items_dict[waiting_room].serving_start_time = datetime.datetime.now().replace(microsecond=0)
+            _start_segment(str(waiting_room), schedule_items_dict[waiting_room].serving_start_time)
+
+            # 记录“进入服务队列”事件，用于日报统计调度次数
+            try:
+                now_ts = schedule_items_dict[waiting_room].serving_start_time
+                user = await User.filter(room_number=int(waiting_room)).first()
+                if user:
+                    item = schedule_items_dict[waiting_room]
+                    await DetailedRecord.create(
+                        user_name=user.name,
+                        room_number=int(waiting_room),
+                        serving_speed=item.now_speed or 'medium',
+                        target_temp=item.target_temp,
+                        request_time=now_ts,
+                        start_time=None,
+                        end_time=None,
+                        duration=0,
+                        amount=0.0,
+                        Fee_rate=0.0,
+                        event='dispatch_in',
+                    )
+            except Exception:
+                pass
         room_wait_time[str(waiting_room)] = 0
         room_service_time[str(waiting_room)] = 0
         temp_hold_waiting[str(waiting_room)] = False
@@ -224,10 +251,15 @@ class schedule:
             self.serving_queue = [x for x in self.serving_queue if x != serving_room]
 
         if serving_room in schedule_items_dict:
-            schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
-            schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
-            # 详单仅记录四类用户操作：开机/关机/调温/调风
-            schedule_items_dict[serving_room].state = 'waiting'
+            now_ts = datetime.datetime.now().replace(microsecond=0)
+            item = schedule_items_dict[serving_room]
+            item.serving_end_time = now_ts
+            item.waiting_start_time = now_ts
+            # 被调度出服务队列（中断服务）：结束当前服务段（延迟到本step计费后落库）
+            if item.state == 'running' and item.serving_start_time:
+                _enqueue_end_segment(str(serving_room), "scheduled", now_ts, now_ts)
+            _clear_segment(str(serving_room))
+            item.state = 'waiting'
 
         room_wait_time[str(serving_room)] = 0
         room_service_time[str(serving_room)] = 0
@@ -256,6 +288,127 @@ last_speed = {}  # 保存每个房间上次设置的风速
 accumulated_bill = {}  # 保存每个房间的累积费用（不随关机清零）
 last_step_temp = {}  # 保存每个房间上一个时间步的温度
 last_step_state = {}  # 保存每个房间上一个时间步的运行状态(running/waiting/free)
+
+# 详单（按“服务段”写入，而非每10秒写入）：
+# - 仅记录“提供服务”的一段时间（风速不变且未被调出服务队列）
+# - 只在：调风(运行中)、被调度调出(中断)、达温停止、关机(运行中) 时写入一条
+# - 金额为“累计费用差值”，保证段金额求和可对齐账单
+SEGMENT_END_EVENTS = {"change_speed", "scheduled", "reach_target_temperature", "turn_off"}
+segment_start_time = {}        # room(str) -> datetime
+segment_start_cost = {}        # room(str) -> float | None
+segment_speed = {}             # room(str) -> str
+segment_target_temp = {}       # room(str) -> str | None
+pending_segment_records = []   # list[dict]
+rooms_started_segment_this_step = set()  # set[str]
+
+
+def _get_cumulative_cost(room_number_str: str) -> float:
+    """读取后端计费算法的累计费用（与导出表格同源）。"""
+    if room_number_str in schedule_items_dict:
+        try:
+            return float(schedule_items_dict[room_number_str].current_bill or 0.0)
+        except Exception:
+            return float(accumulated_bill.get(room_number_str, 0.0) or 0.0)
+    return float(accumulated_bill.get(room_number_str, 0.0) or 0.0)
+
+
+def _start_segment(room_number_str: str, start_ts: datetime.datetime, force: bool = False):
+    if (not force) and (room_number_str in rooms_started_segment_this_step):
+        return
+    item = schedule_items_dict.get(room_number_str)
+    segment_start_time[room_number_str] = start_ts
+    segment_start_cost[room_number_str] = None  # 在本step计费完成后补齐
+    segment_speed[room_number_str] = (item.now_speed if item and item.now_speed else 'medium')
+    segment_target_temp[room_number_str] = (item.target_temp if item else None)
+    rooms_started_segment_this_step.add(room_number_str)
+
+
+def _enqueue_end_segment(room_number_str: str, event: str, request_ts: datetime.datetime, end_ts: datetime.datetime):
+    if event not in SEGMENT_END_EVENTS:
+        return
+    if room_number_str not in segment_start_time:
+        return
+    pending_segment_records.append({
+        "room": room_number_str,
+        "event": event,
+        "request_time": request_ts,
+        "start_time": segment_start_time.get(room_number_str),
+        "end_time": end_ts,
+        "start_cost": segment_start_cost.get(room_number_str),
+        "speed": segment_speed.get(room_number_str),
+        "target_temp": segment_target_temp.get(room_number_str),
+    })
+
+
+def _clear_segment(room_number_str: str):
+    segment_start_time.pop(room_number_str, None)
+    segment_start_cost.pop(room_number_str, None)
+    segment_speed.pop(room_number_str, None)
+    segment_target_temp.pop(room_number_str, None)
+
+
+async def flush_pending_segment_records():
+    """必须在 record_step_status() 完成计费后调用：落库服务段详单，并补齐新段 start_cost。"""
+    global pending_segment_records
+
+    if pending_segment_records:
+        to_flush = pending_segment_records
+        pending_segment_records = []
+
+        for rec in to_flush:
+            room = str(rec.get('room'))
+            event = rec.get('event')
+            start_ts = rec.get('start_time')
+            end_ts = rec.get('end_time')
+            req_ts = rec.get('request_time') or end_ts or datetime.datetime.now().replace(microsecond=0)
+
+            if not start_ts:
+                continue
+
+            user = await User.filter(room_number=int(room)).first()
+            if not user:
+                continue
+
+            end_cost = _get_cumulative_cost(room)
+            start_cost = rec.get('start_cost')
+            if start_cost is None:
+                start_cost = end_cost
+
+            amount = round(max(0.0, float(end_cost) - float(start_cost)), 2)
+
+            duration_seconds = None
+            if start_ts and end_ts and end_ts >= start_ts:
+                raw = end_ts - start_ts
+                duration_seconds = int(math.ceil(raw.total_seconds() / 10) * 10) if raw.total_seconds() > 0 else 0
+
+            # 若本段产生了费用，但 start/end 被记录为同一秒，至少展示一个计费时间片
+            if (duration_seconds is None or duration_seconds == 0) and amount > 0:
+                duration_seconds = 10
+                if end_ts is None or end_ts <= start_ts:
+                    end_ts = start_ts + datetime.timedelta(seconds=10)
+
+            speed = rec.get('speed') or 'medium'
+            target_temp = rec.get('target_temp')
+
+            await DetailedRecord.create(
+                user_name=user.name,
+                room_number=int(room),
+                serving_speed=speed,
+                target_temp=target_temp,
+                request_time=req_ts,
+                start_time=start_ts,
+                end_time=end_ts,
+                duration=duration_seconds,
+                amount=amount,
+                Fee_rate=float(bill_rate.get(speed, 0.0)),
+                event=event,
+            )
+
+    # 为“本步新进入服务队列”的房间补齐 start_cost（计费完成后的累计费用）
+    for room in list(rooms_started_segment_this_step):
+        if room in segment_start_cost and segment_start_cost[room] is None:
+            segment_start_cost[room] = _get_cumulative_cost(room)
+    rooms_started_segment_this_step.clear()
 
 mapping_dict = {'low': 1, 'medium': 2, 'high': 3}    # 风速优先级比较字典
 bill_rate = {'low': 0.33, 'medium': 0.5, 'high': 1}  # 风速费率字典
@@ -458,42 +611,36 @@ async def add_record(item: ScheduleItem, event: str, *params):
     user = await User.filter(room_number=room_number).first()
     if user:
         user_name = user.name
-        # 统一使用后端算法累计费用（与导出表格/前端展示保持一致）
-        # - 运行中：item.current_bill
-        # - 非运行：accumulated_bill(关机后保存的累计)
-        try:
-            current_cost = float(item.current_bill)
-        except Exception:
-            current_cost = float(accumulated_bill.get(str(room_number), 0.0))
-        current_cost = round(float(current_cost or 0.0), 2)
+        # 非“service”类记录仅用于标记操作/中断/达温停止等，不参与计费汇总
+        amount_value = 0.0
 
-        if params:   # 对于不在服务队列中但却请求的服务对象，创建以下详单（无服务时长）
-            await DetailedRecord.create(user_name=user_name,
-                                        room_number=room_number,
-                                        serving_speed=serving_speed,
-                                        target_temp=target_temp,
-                                        request_time=item.request_time or datetime.datetime.now().replace(microsecond=0),
-                                        start_time=None,
-                                        end_time=None,
-                                        duration=0,
-                                        amount=current_cost,
-                                        Fee_rate=float(bill_rate.get(serving_speed, 0.0)),
-                                        event=event)
-            return
-        # 对于其他情况，生成以下详单
-        raw_duration = item.serving_end_time - item.serving_start_time
-        duration_seconds = int(math.ceil(raw_duration.total_seconds() / 10) * 10) if raw_duration else 0
-        await DetailedRecord.create(user_name=user_name,
-                                    room_number=room_number,
-                                    serving_speed=serving_speed,
-                                    target_temp=target_temp,
-                                    request_time=item.request_time,
-                                    start_time=item.serving_start_time,
-                                    end_time=item.serving_end_time,
-                        duration=duration_seconds,
-                        amount=current_cost,
-                                    Fee_rate=float(bill_rate.get(serving_speed, 0.0)),
-                                    event=event)
+        # params 用于强制“无服务起止/时长”（例如开机）
+        force_no_service_times = bool(params)
+
+        req_time = item.request_time or datetime.datetime.now().replace(microsecond=0)
+
+        start_time = None
+        end_time = None
+        duration_seconds = None
+        if (not force_no_service_times) and item.serving_start_time and item.serving_end_time:
+            start_time = item.serving_start_time
+            end_time = item.serving_end_time
+            raw_duration = end_time - start_time
+            duration_seconds = int(math.ceil(raw_duration.total_seconds() / 10) * 10) if raw_duration else 0
+
+        await DetailedRecord.create(
+            user_name=user_name,
+            room_number=room_number,
+            serving_speed=serving_speed,
+            target_temp=target_temp,
+            request_time=req_time,
+            start_time=start_time,
+            end_time=end_time,
+            duration=duration_seconds,
+            amount=amount_value,
+            Fee_rate=float(bill_rate.get(serving_speed, 0.0)),
+            event=event,
+        )
         return
     else:
         logger.error(f"room_number: {room_number} not found in User table.")
@@ -520,7 +667,7 @@ async def update_schedule_cache():
             current_cost = accumulated_bill.get(str(user_room), 0.0)
             
         # 2. Calculate Duration (Sum of DetailedRecords + Current Segment)
-        usage_record = await DetailedRecord.filter(room_number=int(user_room), user_name=user_name).annotate(
+        usage_record = await DetailedRecord.filter(room_number=int(user_room), user_name=user_name, event='service').annotate(
             total_time=Sum('duration')).first()
         
         total_seconds = 0
@@ -615,8 +762,7 @@ async def handle_task_queue():
                         schedule_cache.update_is_on(user.name, True)
                     
                     # 开机时创建详单记录
-                    if room_number in schedule_items_dict:
-                        await add_record(schedule_items_dict[str(room_number)], "turn_on", True)
+                    # 开机不产生“服务段”详单（仅在提供服务并发生状态变化时写入）
 
                 case "temperature":
                     # 首先判断请求温度是否在温控范围内，如果不在则取极限值作为目标温度
@@ -657,15 +803,11 @@ async def handle_task_queue():
                             # 对于早已开机的空调，直接修改服务对象的值
                             # 如果在服务队列中调温，首先创建新的详单对象
                             if schedule_items_dict[str(room_number)].state == 'running':
-                                schedule_items_dict[str(room_number)].serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                                await add_record(schedule_items_dict[str(room_number)], "change_temp")
+                                segment_target_temp[str(room_number)] = target_temp
                                 schedule_items_dict[str(room_number)].target_temp = target_temp
-                                schedule_items_dict[str(room_number)].serving_start_time = datetime.datetime.now().replace(microsecond=0)
                             else:
-                                # 如果不在服务队列中调温，则创建空的详单对象
                                 old_target = schedule_items_dict[str(room_number)].target_temp
                                 schedule_items_dict[str(room_number)].target_temp = target_temp
-                                await add_record(schedule_items_dict[str(room_number)], "change_temp", True)
 
                         # 规则补充：若设置目标温度时，当前温度已达到/超过目标温度
                         # 则应立即进入“保温等待”阶段：在等待队列中写入表格但不参与调度
@@ -689,8 +831,12 @@ async def handle_task_queue():
                             if item.state == 'running':
                                 if item.room_number in scheduler.serving_queue:
                                     scheduler.serving_queue.remove(item.room_number)
-                                item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                                # 达到目标温度属于系统行为，不写入详单
+                                now_ts = datetime.datetime.now().replace(microsecond=0)
+                                item.serving_end_time = now_ts
+                                # 达温停止：结束当前服务段（延迟到本step计费后落库）
+                                if item.serving_start_time:
+                                    _enqueue_end_segment(str(item.room_number), "reach_target_temperature", now_ts, now_ts)
+                                _clear_segment(str(item.room_number))
 
                             # 进入保温等待：移出等待队列、不参与展示/调度，等待回温阈值后再入队
                             item.state = 'waiting'
@@ -731,19 +877,18 @@ async def handle_task_queue():
                         else:
                             # 如果在服务队列中调风，首先创建新的详单对象，后修改服务对象的值
                             if schedule_items_dict[str(room_number)].state == 'running':
-                                schedule_items_dict[
-                                    str(room_number)].serving_end_time = datetime.datetime.now().replace(
-                                    microsecond=0)
-                                await add_record(schedule_items_dict[str(room_number)], "change_speed")
+                                now_ts = datetime.datetime.now().replace(microsecond=0)
+                                schedule_items_dict[str(room_number)].serving_end_time = now_ts
+                                # 调风：结束当前服务段，并立即开启新段
+                                if schedule_items_dict[str(room_number)].serving_start_time:
+                                    _enqueue_end_segment(str(room_number), "change_speed", now_ts, now_ts)
+                                _clear_segment(str(room_number))
                                 schedule_items_dict[str(room_number)].last_speed = schedule_items_dict[
                                     str(room_number)].now_speed
                                 schedule_items_dict[str(room_number)].now_speed = op_value
-                                schedule_items_dict[
-                                    str(room_number)].serving_start_time = datetime.datetime.now().replace(
-                                    microsecond=0)
+                                schedule_items_dict[str(room_number)].serving_start_time = now_ts
+                                _start_segment(str(room_number), now_ts, force=True)
                             else:
-                                # 如果不在服务队列中调风，则创建空的详单对象只修改服务对象的值
-                                await add_record(schedule_items_dict[str(room_number)], "change_speed", True)
                                 schedule_items_dict[str(room_number)].last_speed = schedule_items_dict[
                                     str(room_number)].now_speed
                                 schedule_items_dict[str(room_number)].now_speed = op_value
@@ -784,15 +929,13 @@ async def handle_task_queue():
 
                     # 若在服务队列中关机，则创建正常详单；若不在，则创建空详单
                     if schedule_items_dict[str(room_number)].state == 'running':
-                        schedule_items_dict[str(room_number)].serving_end_time = datetime.datetime.now().replace(
-                            microsecond=0)
-                        await add_record(schedule_items_dict[str(room_number)], "turn_off")
-                    elif schedule_items_dict[str(room_number)].state == 'waiting':
-                        await add_record(schedule_items_dict[str(room_number)], "turn_off", True)
-                    elif schedule_items_dict[str(room_number)].state == 'free':
-                        await add_record(schedule_items_dict[str(room_number)], "turn_off", True)
-                    else:
-                        logger.error("error to create DetailRecord")
+                        now_ts = datetime.datetime.now().replace(microsecond=0)
+                        schedule_items_dict[str(room_number)].serving_end_time = now_ts
+                        # 关机：结束当前服务段（延迟到本step计费后落库）
+                        if schedule_items_dict[str(room_number)].serving_start_time:
+                            _enqueue_end_segment(str(room_number), "turn_off", now_ts, now_ts)
+                        _clear_segment(str(room_number))
+                    # waiting/free 关机不产生服务段详单
 
                     user = await User.filter(room_number=int(room_number)).first()
                     room = await Room.filter(room_number=int(room_number)).first()
@@ -1220,12 +1363,17 @@ async def summarize_bill(room_number: int, client_name: str):
     :param client_name:
     :return:
     """
-    result = await DetailedRecord.filter(room_number=room_number, user_name=client_name).annotate(
-        total_amount=Sum('amount')).first()
-    if result:
-        await User.filter(room_number=room_number).update(AC_bill=result.total_amount)
-        return result.total_amount
-    return Decimal('0.0')
+    room_str = str(room_number)
+    if room_str in schedule_items_dict:
+        try:
+            total = Decimal(str(round(float(schedule_items_dict[room_str].current_bill or 0.0), 2)))
+        except Exception:
+            total = Decimal('0.0')
+    else:
+        total = Decimal(str(round(float(accumulated_bill.get(room_str, 0.0) or 0.0), 2)))
+
+    await User.filter(room_number=room_number).update(AC_bill=total)
+    return total
 
 
 async def record_step_status():
@@ -1242,6 +1390,9 @@ async def record_step_status():
     if is_recording:
         current_step += 1
     
+    step_end_time = datetime.datetime.now().replace(microsecond=0)
+    step_start_time = step_end_time - datetime.timedelta(seconds=10)
+
     # 为每个房间创建一条记录
     for room_num in ['101', '102', '103', '104', '105']:
         record = {}
@@ -1572,7 +1723,7 @@ async def step():
     # 这样可以确保record_step_status()中使用的是step开始前的状态,而不是change_room_temperature()修改后的状态
     for room_num, item in list(schedule_items_dict.items()):
         last_step_state[room_num] = item.state
-    
+
     # 1. 先改变温度(让温度变化生效)
     await change_room_temperature()
 
@@ -1584,6 +1735,9 @@ async def step():
 
     # 4. 记录当前状态(此时温度已更新,可以根据温度变化计算费用)
     await record_step_status()
+
+    # 4.5) 计费完成后落库“服务段”详单
+    await flush_pending_segment_records()
 
     # 5. 汇总账单
     tasks = []

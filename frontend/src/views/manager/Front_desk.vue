@@ -163,7 +163,7 @@
           <el-table-column label="服务时长" prop="duration"></el-table-column>
           <el-table-column label="风速" prop="wind_speed"></el-table-column>
           <el-table-column label="目标温度" prop="target_temp"></el-table-column>
-          <el-table-column label="当前费用" prop="current_cost"></el-table-column>
+          <el-table-column label="累积费用" prop="current_cost"></el-table-column>
           <el-table-column label="费率" prop="Fee_rate"></el-table-column>
           <el-table-column label="操作" prop="operation"></el-table-column>
           <el-table-column label="操作时间" prop="operation_time"></el-table-column>
@@ -514,7 +514,7 @@ const fetchDetail = async (userName) => {
     const detailData = response;
     data.operatorData = detailData.map(item => ({
       room: item['房间号'],               // 房间号
-      current_cost: formatMoney(item['当前费用']),        // 当前费用
+      current_cost: formatMoney(item['累积费用'] ?? item['当前费用']),        // 累积费用（兼容旧字段）
       Fee_rate: formatMoney(item['费率']),
       wind_speed: item['风速'],             // 风速
       target_temp: item['目标温度'] || 'N/A', // 目标温度

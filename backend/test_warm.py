@@ -132,7 +132,7 @@ async def check_in_users(mode):
             "deposit": 0.0
         }
         try:
-            res = requests.post('http://127.0.0.1:8000/checkin', json=checkin_payload)
+            res = requests.post('http://127.0.0.1:8000/checkin?from_test=1', json=checkin_payload)
             if res.status_code == 200:
                 print(f"Room {room_number} ({name}) checked in successfully.")
             else:

@@ -218,7 +218,7 @@ def read_item(item_id: int, q: Union[str, None] = None):
 
 # 办理入住（前台）
 @app.post("/checkin")
-async def frontdesk_checkin(payload: CheckInRequest):
+async def frontdesk_checkin(payload: CheckInRequest, from_test: int = 0):
     """前台办理入住：选择房间、金额、时长并校验固定用户账号。"""
     global client_id
 
@@ -237,8 +237,9 @@ async def frontdesk_checkin(payload: CheckInRequest):
     accommodation_total = round(float(room_rate) * payload.stay_duration, 2)
     deposit_amount = float(DEPOSIT_PER_DAY * payload.stay_duration)
 
-    # 测试账号规则：u1-u5 的住宿费/押金初始为0，后续仅由“测试脚本关机(from_test=1)”累加
-    if str(payload.name) in {f"u{i}" for i in range(1, 6)}:
+    # 测试脚本规则：仅当 from_test=1 时，u1-u5 的住宿费/押金初始为0；
+    # 普通前端使用时仍按已算好的房费/押金直接入账。
+    if int(from_test) == 1 and str(payload.name) in {f"u{i}" for i in range(1, 6)}:
         accommodation_total = 0.0
         deposit_amount = 0.0
 
@@ -850,17 +851,17 @@ async def export_accommodation_bill(name):
                                                                           datetime.datetime) else None
     check_out_time = user.check_out_time.replace(tzinfo=None) if isinstance(user.check_out_time,
                                                                             datetime.datetime) else None
-    accommodation_bill = user.Accommodation_bill
-    deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
-    if str(name).startswith('test'):
-        days = schedule_thread.get_test_days(name)
-        room = await Room.filter(room_number=int(user.room_number)).first()
-        daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
-        accommodation_bill = round(daily_rate * days, 2)
-        deposit_amount = float(DEPOSIT_PER_DAY * days)
-        await User.filter(name=name).update(Accommodation_bill=accommodation_bill, deposit=deposit_amount)
-        schedule_cache.update_Accommodation_bill(name, accommodation_bill)
-        schedule_cache.update_deposit(name, deposit_amount)
+    cache_item = schedule_cache.served_clients.get(name)
+    accommodation_bill = None
+    deposit_amount = None
+    if cache_item:
+        accommodation_bill = getattr(cache_item, 'Accommodation_bill', None)
+        deposit_amount = getattr(cache_item, 'deposit', None)
+
+    accommodation_bill = float(accommodation_bill if accommodation_bill is not None else (user.Accommodation_bill or 0.0))
+    deposit_amount = float(deposit_amount if deposit_amount is not None else (user.deposit or 0.0))
+    accommodation_bill = round(accommodation_bill, 2)
+    deposit_amount = round(deposit_amount, 2)
 
     bill = {
         "房间号": user.room_number,
@@ -898,16 +899,24 @@ async def daily_report(date: str | None = None):
 
     details = await DetailedRecord.filter(request_time__gte=start_dt, request_time__lt=end_dt)
 
-    agg = {}
+    # 固定返回5个房间，便于前端表格稳定展示
+    rooms = ["101", "102", "103", "104", "105"]
+    agg = {room: {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0} for room in rooms}
+
     for d in details:
         room = str(d.room_number)
         if room not in agg:
             agg[room] = {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0}
+
+        # 调度次数：只统计“进入服务队列”的事件
+        if d.event == 'dispatch_in':
+            agg[room]["dispatch_count"] += 1
+            continue
+
+        # 费用/时长：统计服务段（结束事件）
         agg[room]["total_fee"] += float(d.amount or 0.0)
         agg[room]["total_duration"] += int(d.duration or 0)
-        agg[room]["dispatch_count"] += 1
 
-    # 返回列表便于前端表格展示
     return sorted(agg.values(), key=lambda x: x["room"])
 
 
@@ -935,24 +944,41 @@ async def get_ach_commits(name):
     :return:
     """
     ach_commits = []
-    allowed_events = {"turn_on", "turn_off", "change_temp", "change_speed"}
-    all_detail = await DetailedRecord.filter(user_name=name, event__in=list(allowed_events))
+
+    event_to_operation = {
+        "change_speed": "调风",
+        "scheduled": "中断",
+        "reach_target_temperature": "达温停止",
+        "turn_off": "关机",
+    }
+
+    allowed_events = set(event_to_operation.keys())
+    all_detail = await DetailedRecord.filter(user_name=name, event__in=list(allowed_events)).order_by('id')
+
+    cumulative = 0.0
     for detail in all_detail:
+        op = event_to_operation.get(detail.event, detail.event)
+
+        # 段详单：每条记录 amount 都是“这一段的费用”
+        cumulative += float(detail.amount or 0.0)
+
+        operation_time = detail.end_time or detail.request_time
         ach_commit = {
             '房间号': detail.room_number,
             '请求时间': detail.request_time,
             '服务开始时间': detail.start_time,
             '服务结束时间': detail.end_time,
             '服务时长': detail.duration,
-            '当前费用': round(float(detail.amount or 0.0), 2),
+            '累积费用': round(float(cumulative), 2),
             '费率': round(float(detail.Fee_rate or 0.0), 2),
             '风速': detail.serving_speed,
             '目标温度': detail.target_temp,
-            '操作': detail.event,
-            '操作时间': detail.end_time,
+            '操作': op,
+            '操作时间': operation_time,
             '额外参数': 'N/A'
         }
         ach_commits.append(ach_commit)
+
     return ach_commits
 
 

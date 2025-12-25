@@ -23,6 +23,7 @@ from sql_utils import (
 from scheduler import (
     ScheduleTask,
     scheduler_thread_func,
+    scheduler_loop,
     add_task_to_queue,
     stop_event,
     schedule_items_dict,
@@ -38,15 +39,15 @@ import scheduler.schedule_thread as schedule_thread
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-    sche_thread = threading.Thread(target=scheduler_thread_func)
-    sche_thread.start()
-    logger.info("Scheduler thread started.")
+    # 使用 asyncio.create_task 代替 threading.Thread，避免多线程导致的数据库 Loop 冲突
+    asyncio.create_task(scheduler_loop())
+    logger.info("Scheduler task started in main loop.")
     try:
         yield
     finally:
         stop_event.set()
-        sche_thread.join()
-        logger.info("Scheduler thread stopped.")
+        # 异步任务会在 loop 停止时自动结束，或者通过 stop_event 逻辑退出
+        logger.info("Scheduler task stopping...")
 
         await close_db()
 
@@ -884,38 +885,63 @@ async def export_accommodation_bill(name):
 
 @app.get("/report/daily")
 async def daily_report(date: str | None = None):
-    """按房间汇总空调日报：总费用、服务时长、调度次数。日期格式YYYY-MM-DD，默认今天。"""
+    """按房间汇总空调日报：总费用、服务时长、调度次数。
+
+    注意：这里的“天”按业务口径切分：一次关机(turn_off)视为一天结束，下一次开机为下一天开始。
+    前端仍用 YYYY-MM-DD 选择，但其含义是：
+    - 找到详单最早的一天作为 base_date
+    - 选择的 date 对应第 (date - base_date + 1) 天
+    """
     await promote_due_reservations()
     try:
-        if date:
-            target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
-        else:
-            target_date = datetime.date.today()
+        target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date() if date else datetime.date.today()
     except ValueError:
         return {"status": 400, "message": "Invalid date format, use YYYY-MM-DD."}
 
-    start_dt = datetime.datetime.combine(target_date, datetime.time.min)
-    end_dt = start_dt + datetime.timedelta(days=1)
+    # 计算“第几天”：以详单最早日期为第1天
+    first_detail = await DetailedRecord.all().order_by('request_time', 'id').first()
+    if first_detail and isinstance(first_detail.request_time, datetime.datetime):
+        base_date = first_detail.request_time.replace(tzinfo=None).date()
+    else:
+        base_date = target_date
 
-    details = await DetailedRecord.filter(request_time__gte=start_dt, request_time__lt=end_dt)
+    day_index = (target_date - base_date).days + 1
+    if day_index < 1:
+        day_index = 1
 
     # 固定返回5个房间，便于前端表格稳定展示
     rooms = ["101", "102", "103", "104", "105"]
     agg = {room: {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0} for room in rooms}
 
+    # 只基于详单计算日报（不改详单内容）：
+    # - dispatch_in：计调度次数
+    # - change_speed/scheduled/reach_target_temperature/turn_off：计费用与时长（段费用/段时长）
+    allowed_fee_events = {"change_speed", "scheduled", "reach_target_temperature", "turn_off"}
+
+    details = await DetailedRecord.filter(room_number__in=[101, 102, 103, 104, 105]).order_by('request_time', 'id')
+
+    # 每个房间的“天编号”：遇到 turn_off 后 +1
+    room_day = {room: 1 for room in rooms}
+
     for d in details:
         room = str(d.room_number)
-        if room not in agg:
-            agg[room] = {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0}
+        if room not in room_day:
+            room_day[room] = 1
+            agg.setdefault(room, {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0})
 
-        # 调度次数：只统计“进入服务队列”的事件
-        if d.event == 'dispatch_in':
-            agg[room]["dispatch_count"] += 1
-            continue
+        current_day = room_day[room]
 
-        # 费用/时长：统计服务段（结束事件）
-        agg[room]["total_fee"] += float(d.amount or 0.0)
-        agg[room]["total_duration"] += int(d.duration or 0)
+        # 当前选中的“第几天”才参与汇总
+        if current_day == day_index:
+            if d.event == 'dispatch_in':
+                agg[room]["dispatch_count"] += 1
+            elif d.event in allowed_fee_events:
+                agg[room]["total_fee"] += float(d.amount or 0.0)
+                agg[room]["total_duration"] += int(d.duration or 0)
+
+        # 关机视为当天结束：关机这条记录属于当天，之后才进入下一天
+        if d.event == 'turn_off':
+            room_day[room] = current_day + 1
 
     return sorted(agg.values(), key=lambda x: x["room"])
 

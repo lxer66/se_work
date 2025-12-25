@@ -928,14 +928,35 @@ async def handle_task_queue():
                     room_wait_time[str(room_number)] = 0
 
                     # 若在服务队列中关机，则创建正常详单；若不在，则创建空详单
-                    if schedule_items_dict[str(room_number)].state == 'running':
+                    if str(room_number) in schedule_items_dict:
+                        item = schedule_items_dict[str(room_number)]
                         now_ts = datetime.datetime.now().replace(microsecond=0)
-                        schedule_items_dict[str(room_number)].serving_end_time = now_ts
-                        # 关机：结束当前服务段（延迟到本step计费后落库）
-                        if schedule_items_dict[str(room_number)].serving_start_time:
-                            _enqueue_end_segment(str(room_number), "turn_off", now_ts, now_ts)
-                        _clear_segment(str(room_number))
-                    # waiting/free 关机不产生服务段详单
+                        if item.state == 'running':
+                            item.serving_end_time = now_ts
+                            # 关机：结束当前服务段（延迟到本step计费后落库）
+                            if item.serving_start_time:
+                                _enqueue_end_segment(str(room_number), "turn_off", now_ts, now_ts)
+                            _clear_segment(str(room_number))
+                        else:
+                            # waiting/free 关机：手动补一条 turn_off 记录用于日报切分天数
+                            try:
+                                user = await User.filter(room_number=int(room_number)).first()
+                                if user:
+                                    await DetailedRecord.create(
+                                        user_name=user.name,
+                                        room_number=int(room_number),
+                                        serving_speed=item.now_speed or 'medium',
+                                        target_temp=item.target_temp,
+                                        request_time=now_ts,
+                                        start_time=now_ts,
+                                        end_time=now_ts,
+                                        duration=0,
+                                        amount=0.0,
+                                        Fee_rate=0.0,
+                                        event='turn_off',
+                                    )
+                            except Exception as e:
+                                logger.error(f"Failed to create turn_off record for waiting room {room_number}: {e}")
 
                     user = await User.filter(room_number=int(room_number)).first()
                     room = await Room.filter(room_number=int(room_number)).first()
@@ -1768,6 +1789,39 @@ async def step():
         pending_step_no = test_step_counter
         awaiting_step_ack = True
         step_ready_event.set()
+
+
+async def scheduler_loop():
+    """异步版本的调度循环，运行在主事件循环中，避免多线程导致的数据库连接/Loop冲突。"""
+    try:
+        while not stop_event.is_set():
+            start_ts = time.time()
+            # 测试同步模式：等待测试端确认“本步操作已全部发送完毕”，再开始执行下一次step()
+            if test_sync_mode and awaiting_step_ack and pending_step_no is not None:
+                while not stop_event.is_set():
+                    # wait_for_step_ack 是阻塞的，在主循环中需用 run_in_executor
+                    ok = await asyncio.get_event_loop().run_in_executor(
+                        None, wait_for_step_ack, pending_step_no, 1.0
+                    )
+                    if ok:
+                        break
+
+            await step()
+            elapsed = time.time() - start_ts
+            wait_time = max(0, 10 - elapsed)
+            
+            # 异步等待，同时检查停止信号
+            # 每秒检查一次 stop_event
+            for _ in range(int(wait_time)):
+                if stop_event.is_set():
+                    break
+                await asyncio.sleep(1)
+            # 处理剩余的小数秒
+            if not stop_event.is_set():
+                await asyncio.sleep(wait_time % 1)
+    finally:
+        # 导出记录到Excel
+        export_step_records_to_excel()
 
 
 def scheduler_thread_func():

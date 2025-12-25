@@ -1,6 +1,58 @@
 <template>
   <div class="container">
     <div class="card">
+      <h3>预定入住</h3>
+      <el-form :model="data.reserveForm" :rules="reserveRules" ref="reserveFormRef" label-width="90px">
+        <el-form-item label="用户名" prop="username">
+          <el-select v-model="data.reserveForm.username" placeholder="请选择用户">
+            <el-option v-for="user in userOptions" :key="user" :label="user" :value="user" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="密码" prop="password">
+          <el-input v-model="data.reserveForm.password" placeholder="请输入密码" />
+        </el-form-item>
+        <el-form-item label="房间号" prop="room">
+          <el-select v-model="data.reserveForm.room" placeholder="可选，留空自动分配" @change="updateReservePrice">
+            <el-option v-for="room in roomOptions" :key="room" :label="room" :value="room" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="入住日期" prop="checkInDate">
+          <el-date-picker
+            v-model="data.reserveForm.checkInDate"
+            type="date"
+            placeholder="选择入住日期"
+            :disabled-date="(time) => time.getTime() < Date.now() - 8.64e7"
+            style="width: 100%"
+            @change="updateReservePrice"
+          />
+        </el-form-item>
+        <el-form-item label="退房日期" prop="checkOutDate">
+          <el-date-picker
+            v-model="data.reserveForm.checkOutDate"
+            type="date"
+            placeholder="选择退房日期"
+            :disabled-date="(time) => !data.reserveForm.checkInDate || time.getTime() <= data.reserveForm.checkInDate.getTime()"
+            style="width: 100%"
+            @change="updateReservePrice"
+          />
+        </el-form-item>
+        <el-form-item label="每日房费" prop="amount">
+          <el-input-number v-model="data.reserveForm.amount" :min="0" :step="50" />
+        </el-form-item>
+        <el-form-item label="押金" prop="deposit">
+          <el-input-number v-model="data.reserveForm.deposit" :min="0" :step="50" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="submitReserve">确认预定</el-button>
+        </el-form-item>
+      </el-form>
+      <div class="tip-row">
+        <span>预定总费用（房费）：￥{{ reserveTotalFee }}</span>
+        <span>预定总押金：￥{{ reserveTotalDeposit }}</span>
+      </div>
+    </div>
+
+    <div class="card">
       <h3>办理入住</h3>
       <el-form :model="data.checkinForm" :rules="checkinRules" ref="checkinFormRef" label-width="90px">
         <el-form-item label="用户名" prop="username">
@@ -12,12 +64,12 @@
           <el-input v-model="data.checkinForm.password" placeholder="请输入密码" />
         </el-form-item>
         <el-form-item label="房间号" prop="room">
-          <el-select v-model="data.checkinForm.room" placeholder="请选择房间">
+          <el-select v-model="data.checkinForm.room" placeholder="请选择房间" @change="updateCheckinPrice">
             <el-option v-for="room in roomOptions" :key="room" :label="room" :value="room" />
           </el-select>
         </el-form-item>
         <el-form-item label="入住天数" prop="days">
-          <el-input-number v-model="data.checkinForm.days" :min="1" />
+          <el-input-number v-model="data.checkinForm.days" :min="1" @change="updateCheckinPrice" />
         </el-form-item>
         <el-form-item label="每日房费" prop="amount">
           <el-input-number v-model="data.checkinForm.amount" :min="0" :step="50" />
@@ -29,6 +81,10 @@
           <el-button type="primary" @click="submitCheckin">确认入住</el-button>
         </el-form-item>
       </el-form>
+      <div class="tip-row">
+        <span>入住总费用（房费）：￥{{ checkinTotalFee }}</span>
+        <span>入住总押金：￥{{ checkinTotalDeposit }}</span>
+      </div>
     </div>
 
     <div class="card search-bar">
@@ -42,6 +98,7 @@
     </div>
 
     <div class="card">
+      <h3>当前入住信息</h3>
       <el-table stripe :data="data.tableData" style="width: 100%;">
         <el-table-column label="用户" prop="id" width="70"></el-table-column>
         <el-table-column label="房间号" prop="room" width="90"></el-table-column>
@@ -60,6 +117,21 @@
             <el-button type="success" plain @click="handlePrintAccommodationBill(row.id)">打印住宿账单</el-button>
             <el-button type="warning" plain @click="handlePrintAllBills">打印全部账单</el-button>
           </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <div class="card">
+      <h3>预定信息（未入住展示）</h3>
+      <el-table stripe :data="data.reservations" style="width: 100%;">
+        <el-table-column label="用户" prop="user" width="80"></el-table-column>
+        <el-table-column label="房间号" prop="room" width="90"></el-table-column>
+        <el-table-column label="预定入住" prop="start"></el-table-column>
+        <el-table-column label="预定退房" prop="end"></el-table-column>
+        <el-table-column label="预定总费用" prop="total_fee" width="120"></el-table-column>
+        <el-table-column label="预定押金" prop="deposit" width="120"></el-table-column>
+        <el-table-column label="类型" width="80">
+          <template #default>预定</template>
         </el-table-column>
       </el-table>
     </div>
@@ -121,11 +193,22 @@ request.get('/').then(res => {
 const userOptions = ['u1', 'u2', 'u3', 'u4', 'u5'];
 const roomOptions = ['101', '102', '103', '104', '105'];
 const checkinFormRef = ref();
+const reserveFormRef = ref();
 const checkinRules = {
   username: [{ required: true, message: '请选择用户', trigger: 'change' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
   room: [{ required: true, message: '请选择房间', trigger: 'change' }],
   days: [{ type: 'number', required: true, message: '请输入入住天数', trigger: 'change' }],
+  amount: [{ type: 'number', required: true, message: '请输入每日房费', trigger: 'change' }],
+  deposit: [{ type: 'number', required: true, message: '请输入押金', trigger: 'change' }],
+};
+
+const reserveRules = {
+  username: [{ required: true, message: '请选择用户', trigger: 'change' }],
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  room: [{ required: false, message: '请选择房间', trigger: 'change' }],
+  checkInDate: [{ required: true, message: '请选择入住日期', trigger: 'change' }],
+  checkOutDate: [{ required: true, message: '请选择退房日期', trigger: 'change' }],
   amount: [{ type: 'number', required: true, message: '请输入每日房费', trigger: 'change' }],
   deposit: [{ type: 'number', required: true, message: '请输入押金', trigger: 'change' }],
 };
@@ -143,6 +226,16 @@ const data = reactive({
   searchResults: [],
   operatorData: [],
   selectedUserName: '',
+  reservations: [],
+  reserveForm: {
+    username: '',
+    password: '',
+    room: '',
+    checkInDate: null,
+    checkOutDate: null,
+    amount: 0,
+    deposit: 0,
+  },
   checkinForm: {
     username: '',
     password: '',
@@ -152,6 +245,91 @@ const data = reactive({
     deposit: 0,
   },
 });
+
+const reserveTotalFee = ref(0);
+const reserveTotalDeposit = ref(0);
+const checkinTotalFee = ref(0);
+const checkinTotalDeposit = ref(0);
+
+const ROOM_RATE_MAP = {
+  '101': 100,
+  '102': 125,
+  '103': 150,
+  '104': 200,
+  '105': 100,
+};
+
+const updateReservePrice = () => {
+  if (!data.reserveForm.checkInDate || !data.reserveForm.checkOutDate) return;
+  const checkIn = new Date(data.reserveForm.checkInDate);
+  const checkOut = new Date(data.reserveForm.checkOutDate);
+  const days = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24));
+  if (days <= 0) return;
+  const roomRate = ROOM_RATE_MAP[data.reserveForm.room] || 0;
+  if (roomRate) {
+    data.reserveForm.amount = roomRate;
+  }
+  const totalDeposit = 50 * days;
+  reserveTotalDeposit.value = totalDeposit;
+  data.reserveForm.deposit = totalDeposit;
+  reserveTotalFee.value = roomRate * days;
+};
+
+const updateCheckinPrice = () => {
+  const days = data.checkinForm.days > 0 ? data.checkinForm.days : 1;
+  const roomRate = ROOM_RATE_MAP[data.checkinForm.room] || 0;
+  if (roomRate) {
+    data.checkinForm.amount = roomRate;
+  }
+  const totalDeposit = 50 * days;
+  data.checkinForm.deposit = totalDeposit;
+  checkinTotalDeposit.value = totalDeposit;
+  checkinTotalFee.value = roomRate * days;
+};
+
+const submitReserve = () => {
+  reserveFormRef.value.validate(async (valid) => {
+    if (!valid) {
+      return;
+    }
+    try {
+      // 计算入住天数
+      const checkIn = new Date(data.reserveForm.checkInDate);
+      const checkOut = new Date(data.reserveForm.checkOutDate);
+      const days = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24));
+      
+      const response = await request.post('/reserve', {
+        name: data.reserveForm.username,
+        password: data.reserveForm.password,
+        amount: data.reserveForm.amount,
+        room_number: data.reserveForm.room ? Number(data.reserveForm.room) : null,
+        check_in_date: checkIn.toISOString().split('T')[0],
+        check_out_date: checkOut.toISOString().split('T')[0],
+        stay_duration: days,
+        deposit: data.reserveForm.deposit,
+      });
+
+      if (response && response.status === 'OK') {
+        ElMessage.success(`预定成功，房间号：${response.room}，总费用：${response.total_fee}，押金：${response.deposit}`);
+        fetchAllBills();
+        fetchReservations();
+        data.reserveForm.password = '';
+        data.reserveForm.room = '';
+        data.reserveForm.checkInDate = null;
+        data.reserveForm.checkOutDate = null;
+        data.reserveForm.amount = 0;
+        data.reserveForm.deposit = 0;
+        reserveTotalFee.value = 0;
+        reserveTotalDeposit.value = 0;
+      } else {
+        ElMessage.error(response.message || '预定失败');
+      }
+    } catch (error) {
+      console.error('Error during reservation:', error);
+      ElMessage.error('预定失败');
+    }
+  });
+};
 
 const submitCheckin = () => {
   checkinFormRef.value.validate(async (valid) => {
@@ -171,6 +349,7 @@ const submitCheckin = () => {
       if (response && response.status === 'OK') {
         ElMessage.success('办理入住成功');
         fetchAllBills();
+        fetchReservations();
         data.checkinForm.password = '';
       } else {
         ElMessage.error(response.message || '办理入住失败');
@@ -203,9 +382,30 @@ const fetchAllBills = async () => {
   }
 };
 
+const fetchReservations = async () => {
+  try {
+    const res = await request.get('/reservations');
+    data.reservations = (res || []).map(item => ({
+      user: item.user,
+      room: item.room,
+      start: item.start,
+      end: item.end,
+      total_fee: item.total_fee,
+      deposit: item.deposit,
+    }));
+  } catch (error) {
+    console.error('Error fetching reservations:', error);
+  }
+};
+
 onMounted(() => {
   fetchAllBills();
-  const interval = setInterval(fetchAllBills, 5000);
+  fetchReservations();
+  updateCheckinPrice();
+  const interval = setInterval(() => {
+    fetchAllBills();
+    fetchReservations();
+  }, 5000);
 
   onUnmounted(() => {
     clearInterval(interval);
@@ -398,5 +598,13 @@ const handleLogout = async (username) => {
   display: flex;
   justify-content: flex-end;
   padding: 10px 0;
+}
+
+.tip-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 12px;
+  color: #333;
+  font-weight: 600;
 }
 </style>

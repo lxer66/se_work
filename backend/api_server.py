@@ -98,12 +98,106 @@ allowed_users = {
     "test4": "test",
 }
 
+ROOM_RATE_MAP = {
+    "101": 100,
+    "102": 125,
+    "103": 150,
+    "104": 200,
+    "105": 100,
+}
+DEPOSIT_PER_DAY = 50
+
+# 简单的预定存储（内存版）；实际可改为数据库表
+reservations = []  # {room_number:str, user:str, start:datetime, end:datetime, total_fee:float, deposit:float}
+
+
+async def promote_due_reservations():
+    """将已到入住时间的预定自动转为入住并从预定列表中移除。"""
+    global reservations, client_id
+    now = datetime.datetime.now()
+    pending = []
+
+    for r in reservations:
+        # 仅处理已到入住时间的预定
+        if r.get("start") and r["start"] <= now:
+            room = await Room.filter(room_number=int(r["room_number"])).first()
+            # 如果房间不存在或已被占用，保留预定记录以便稍后处理/人工介入
+            if room is None or room.status == 'occupied':
+                pending.append(r)
+                continue
+
+            client_id += 1
+            accommodation_total = float(r.get("total_fee", 0.0))
+            deposit_amount = float(r.get("deposit", 0.0))
+            check_in_time = r.get("start")
+            check_out_time = r.get("end")
+
+            existing_user = await User.filter(name=r.get("user")).first()
+            if existing_user:
+                await User.filter(id=existing_user.id).update(
+                    identity_card=str(client_id),
+                    room_number=int(r["room_number"]),
+                    check_in_time=check_in_time,
+                    check_out_time=check_out_time,
+                    AC_bill=0.0,
+                    Accommodation_bill=accommodation_total,
+                    dining_bill=0.0,
+                    deposit=deposit_amount
+                )
+                user = await User.filter(id=existing_user.id).first()
+            else:
+                user = await User.create(
+                    name=r.get("user"),
+                    identity_card=str(client_id),
+                    room_number=int(r["room_number"]),
+                    check_in_time=check_in_time,
+                    check_out_time=check_out_time,
+                    AC_bill=0.0,
+                    Accommodation_bill=accommodation_total,
+                    dining_bill=0.0,
+                    deposit=deposit_amount
+                )
+
+            await Room.filter(room_number=int(r["room_number"])).update(
+                status='occupied',
+                mode=None,
+                speed=None,
+                temperature="26"
+            )
+
+            schedule_thread.init_temp[str(r["room_number"])] = 26.0
+
+            schedule_cache.add_client(
+                room_number_str=str(r["room_number"]),
+                user_name=user.name,
+                temperature="26",
+                check_in_time=check_in_time,
+                deposit=deposit_amount
+            )
+            schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+            schedule_cache.update_deposit(user.name, deposit_amount)
+        else:
+            pending.append(r)
+
+    reservations = pending
+
 
 class CheckInRequest(BaseModel):
     name: str
     password: str
     room_number: int
     amount: float
+    stay_duration: int
+    deposit: float
+
+
+class ReserveRequest(BaseModel):
+    name: str
+    password: str
+    amount: float
+    room_number: int | None = None
+    check_in_date: str  # 格式：YYYY-MM-DD
+    check_out_date: str  # 格式：YYYY-MM-DD
     stay_duration: int
     deposit: float
 
@@ -138,8 +232,9 @@ async def frontdesk_checkin(payload: CheckInRequest):
 
     check_in_time = datetime.datetime.now().replace(microsecond=0)
     estimated_check_out = check_in_time + datetime.timedelta(days=payload.stay_duration)
-    accommodation_total = round(float(payload.amount) * payload.stay_duration, 2)
-    deposit_amount = float(payload.deposit)
+    room_rate = ROOM_RATE_MAP.get(str(payload.room_number), float(payload.amount))
+    accommodation_total = round(float(room_rate) * payload.stay_duration, 2)
+    deposit_amount = float(DEPOSIT_PER_DAY * payload.stay_duration)
 
     client_id += 1
     existing_user = await User.filter(name=payload.name).first()
@@ -188,6 +283,153 @@ async def frontdesk_checkin(payload: CheckInRequest):
     schedule_cache.update_deposit(user.name, deposit_amount)
 
     return {"status": "OK", "room": payload.room_number, "planned_check_out": estimated_check_out}
+
+
+# 预定（前台）：按流程图“查询空闲房→无空房提示→分配房间→处理押金/生成凭据(返回信息)→落库/缓存”
+@app.post("/reserve")
+async def frontdesk_reserve(payload: ReserveRequest):
+    """前台预定：不手选房间，由后端自动分配一个空闲房间。"""
+    global client_id
+
+    if allowed_users.get(payload.name) != payload.password:
+        return {"status": 403, "message": "Invalid user or password."}
+
+    # 使用前端传来的起止日期
+    try:
+        check_in_time = datetime.datetime.strptime(payload.check_in_date, "%Y-%m-%d").replace(microsecond=0)
+        estimated_check_out = datetime.datetime.strptime(payload.check_out_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59, microsecond=0)
+    except ValueError:
+        return {"status": 400, "message": "Invalid date format. Use YYYY-MM-DD."}
+    
+    days = payload.stay_duration if payload.stay_duration > 0 else max(1, (estimated_check_out - check_in_time).days)
+    deposit_amount = float(DEPOSIT_PER_DAY * days)
+
+    # 如果指定房间，按指定，否则自动挑选无冲突且当前空闲的最小房号
+    if payload.room_number:
+        room = await Room.filter(room_number=payload.room_number).first()
+        if room is None:
+            return {"status": 404, "message": "Room not found."}
+        candidate_rooms = [room]
+    else:
+        candidate_rooms = await Room.all().order_by('room_number')
+
+    selected_room = None
+    for rm in candidate_rooms:
+        conflict = False
+        # 与已有预定冲突
+        for r in reservations:
+            if r['room_number'] == str(rm.room_number):
+                if check_in_time < r['end'] and estimated_check_out > r['start']:
+                    conflict = True
+                    break
+        if conflict:
+            continue
+        # 与当前入住冲突（如果当前有人且其退房时间与预定时间重叠）
+        current_user = await User.filter(room_number=rm.room_number).first()
+        if current_user and current_user.check_out_time:
+            user_checkout = current_user.check_out_time.replace(microsecond=0) if isinstance(current_user.check_out_time, datetime.datetime) else current_user.check_out_time
+            if user_checkout and user_checkout > check_in_time:
+                continue
+        selected_room = rm
+        break
+
+    if selected_room is None:
+        return {"status": 409, "message": "No rooms available for the selected dates."}
+
+    room_rate = ROOM_RATE_MAP.get(str(selected_room.room_number), float(payload.amount))
+    accommodation_total = round(float(room_rate) * days, 2)
+
+    # 记录预定（不占用房态，允许未到期时他人入住，只要不与预定时间段冲突）
+    reservations.append({
+        'room_number': str(selected_room.room_number),
+        'user': payload.name,
+        'start': check_in_time,
+        'end': estimated_check_out,
+        'total_fee': accommodation_total,
+        'deposit': deposit_amount,
+    })
+
+    return {
+        "status": "OK",
+        "room": selected_room.room_number,
+        "planned_check_out": estimated_check_out,
+        "deposit": deposit_amount,
+        "total_fee": accommodation_total,
+    }
+
+    client_id += 1
+    existing_user = await User.filter(name=payload.name).first()
+    if existing_user:
+        await User.filter(id=existing_user.id).update(
+            identity_card=str(client_id),
+            room_number=room.room_number,
+            check_in_time=check_in_time,
+            check_out_time=estimated_check_out,
+            AC_bill=0.0,
+            Accommodation_bill=accommodation_total,
+            dining_bill=0.0,
+            deposit=deposit_amount
+        )
+        user = await User.filter(id=existing_user.id).first()
+    else:
+        user = await User.create(
+            name=payload.name,
+            identity_card=str(client_id),
+            room_number=room.room_number,
+            check_in_time=check_in_time,
+            check_out_time=estimated_check_out,
+            AC_bill=0.0,
+            Accommodation_bill=accommodation_total,
+            dining_bill=0.0,
+            deposit=deposit_amount
+        )
+
+    await Room.filter(room_number=room.room_number).update(
+        status='occupied',
+        mode=None,
+        speed=None,
+        temperature="26"
+    )
+
+    schedule_thread.init_temp[str(room.room_number)] = 26.0
+
+    schedule_cache.add_client(
+        room_number_str=str(room.room_number),
+        user_name=user.name,
+        temperature="26",
+        check_in_time=check_in_time,
+        deposit=deposit_amount
+    )
+    schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+    schedule_cache.update_deposit(user.name, deposit_amount)
+
+    return {
+        "status": "OK",
+        "room": room.room_number,
+        "planned_check_out": estimated_check_out,
+        "deposit": deposit_amount,
+    }
+
+
+@app.get("/reservations")
+async def list_reservations():
+    """返回仍然有效的预定信息，供前台单独展示。"""
+    await promote_due_reservations()
+    now = datetime.datetime.now()
+    result = []
+    for r in reservations:
+        if r.get("end") and r["end"] < now:
+            # 过滤已过期的预定
+            continue
+        result.append({
+            "user": r.get("user"),
+            "room": r.get("room_number"),
+            "start": r.get("start"),
+            "end": r.get("end"),
+            "total_fee": r.get("total_fee"),
+            "deposit": r.get("deposit"),
+        })
+    return result
 
 
 # 用户登录时请求
@@ -524,6 +766,7 @@ async def get_all_bill():
     前端前台营业员的轮询请求，返回用户的入住基本信息
     :return:
     """
+    await promote_due_reservations()
     bills = {}
     all_users = schedule_cache.served_clients.values()
     for user in all_users:
@@ -625,6 +868,52 @@ async def export_all_bill():
         return "succeed"
     except Exception as e:
         print("Error:", e)  # 打印错误信息，帮助定位问题
+        return "failed"
+
+
+@app.get("/report/daily")
+async def daily_report(date: str | None = None):
+    """按房间汇总空调日报：总费用、服务时长、调度次数。日期格式YYYY-MM-DD，默认今天。"""
+    await promote_due_reservations()
+    try:
+        if date:
+            target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+        else:
+            target_date = datetime.date.today()
+    except ValueError:
+        return {"status": 400, "message": "Invalid date format, use YYYY-MM-DD."}
+
+    start_dt = datetime.datetime.combine(target_date, datetime.time.min)
+    end_dt = start_dt + datetime.timedelta(days=1)
+
+    details = await DetailedRecord.filter(request_time__gte=start_dt, request_time__lt=end_dt)
+
+    agg = {}
+    for d in details:
+        room = str(d.room_number)
+        if room not in agg:
+            agg[room] = {"room": room, "total_fee": 0.0, "total_duration": 0, "dispatch_count": 0}
+        agg[room]["total_fee"] += float(d.amount or 0.0)
+        agg[room]["total_duration"] += int(d.duration or 0)
+        agg[room]["dispatch_count"] += 1
+
+    # 返回列表便于前端表格展示
+    return sorted(agg.values(), key=lambda x: x["room"])
+
+
+@app.get("/report/daily/export")
+async def export_daily_report(date: str | None = None):
+    """导出按房间的空调日报表到Excel。"""
+    result = await daily_report(date)
+    if isinstance(result, dict) and result.get("status") == 400:
+        return result
+    try:
+        df = pd.DataFrame(result)
+        target_date = date if date else datetime.date.today().strftime("%Y-%m-%d")
+        df.to_excel(f"daily_report_{target_date}.xlsx", index=False)
+        return "succeed"
+    except Exception as e:
+        print("Error:", e)
         return "failed"
 
 

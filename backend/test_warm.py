@@ -157,36 +157,46 @@ async def run_test_cases():
     await check_in_users('warm')
     # 开启同步模式并启动记录
     requests.get('http://127.0.0.1:8000/test/start_sync')
-    print("已开启测试同步模式，等待后端信号")
+    print("已开启测试同步模式，等待后端发出可发送操作的信号")
 
-    step = 0  # 当前步骤
-    max_steps = len(test_case_steps)  # 测试用例的步骤总数
+    step_idx = 0
+    max_steps = len(test_case_steps)
 
-    while step < max_steps:
+    while step_idx < max_steps:
+        # 1) 等待后端允许发送该步操作
         resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
         if resp.status_code != 200:
-            raise RuntimeError(f"等待后端时间步信号失败: {resp.text}")
-        backend_step = resp.json().get('step')
-        print(f"后端完成第 {backend_step} 个时间片，执行测试步骤 {step + 1}")
+            raise RuntimeError(f"等待后端时间步放行信号失败: {resp.text}")
+        backend_step_to_send = int(resp.json().get('step'))
+        expected_step_no = step_idx + 1
+        if backend_step_to_send != expected_step_no:
+            raise RuntimeError(f"步号不同步：期望发送第{expected_step_no}步，但后端要求第{backend_step_to_send}步")
 
-        current_step = test_case_steps[step]
+        print(f"后端允许发送第 {backend_step_to_send} 步操作，开始发送测试步骤 {expected_step_no}")
 
+        # 2) 发送本时间步的所有操作
+        current_step = test_case_steps[step_idx]
         if current_step:
-            if isinstance(current_step, list):  # 当前步骤是多个操作
+            if isinstance(current_step, list):
                 for sub_step in current_step:
                     room_id, operation, *params = sub_step
                     await execute_test_step(room_id, operation, *params)
-            else:  # 单个操作
+            else:
                 room_id, operation, *params = current_step
                 await execute_test_step(room_id, operation, *params)
 
-        print(f"Step {step} executed")
-        step += 1
+        # 3) ACK：通知后端本步操作已发送完毕
+        ack = requests.get('http://127.0.0.1:8000/test/step_done', params={"step": expected_step_no})
+        if ack.status_code != 200:
+            raise RuntimeError(f"发送step_done失败: {ack.text}")
+        print(f"Step {expected_step_no} operations sent and ACKed")
 
-    # 再等待一次信号，确保最后一个时间片写入完成
+        step_idx += 1
+
+    # 再等待一次放行信号，确保最后一步已被后端执行并写入
     resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
     if resp.status_code != 200:
-        raise RuntimeError(f"等待最终时间步信号失败: {resp.text}")
+        raise RuntimeError(f"等待最终放行信号失败: {resp.text}")
 
     # 导出Excel
     requests.get('http://127.0.0.1:8000/export_schedule_records')

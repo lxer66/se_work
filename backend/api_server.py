@@ -800,7 +800,7 @@ async def export_schedule_records():
 
 @app.get("/test/start_sync")
 async def start_test_sync():
-    """启动测试同步模式：开启记录并等待调度步完成信号。"""
+    """启动测试同步模式：由测试端发起开始信号，后端开始记录并进入握手流程。"""
     start_recording()
     schedule_thread.enable_test_sync()
     return {"status": "success", "message": "测试同步模式已开启"}
@@ -808,11 +808,18 @@ async def start_test_sync():
 
 @app.get("/test/wait_step")
 async def wait_step_signal(timeout: float = 40.0):
-    """等待调度器完成一步后返回信号，供测试文件读取下一步操作。"""
+    """等待后端发出“允许发送该时间步操作”的信号。测试端收到后发送本步所有操作，随后调用 /test/step_done 确认。"""
     step_no = await schedule_thread.wait_for_step_signal_async(timeout)
     if step_no is None:
         raise HTTPException(status_code=504, detail="等待调度信号超时")
     return {"status": "ready", "step": step_no}
+
+
+@app.get("/test/step_done")
+async def test_step_done(step: int):
+    """测试端确认：已发送完step对应时间步的所有操作；后端收到后才会开始执行下一次step()。"""
+    schedule_thread.submit_step_ack(step)
+    return {"status": "success", "message": "ACK received", "step": step}
 
 
 @app.get("/test/stop_sync")

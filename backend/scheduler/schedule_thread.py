@@ -31,8 +31,9 @@ class schedule:
     query_serving_queue 函数用途为 查询并展示服务队列与等待队列
     """
     def __init__(self):
-        self.serving_queue = [] * 3
-        self.waiting_queue = [] * 5
+        # 服务队列最多 3 个；等待队列运行时不限制长度（导出表格仅展示前 2 列）
+        self.serving_queue = []
+        self.waiting_queue = []
 
     def find_earliest_in_queue(self, state: str):
         """
@@ -45,41 +46,126 @@ class schedule:
         max_room_in_waiting = None
         min_speed_in_serving = 4
         min_room_in_serving = None
-        earliest_time = datetime.datetime(9999, 12, 31, 23, 59, 59)
+        earliest_time = datetime.datetime.max
 
         match state:
             case 'waiting':
-                for item in self.waiting_queue:
-                    item_speed = schedule_items_dict[str(item)].now_speed
-                    item_speed_level = mapping_dict[item_speed]
+                # 1) 先按风速优先级筛选出最高优先级的候选房间
+                candidates: list[str] = []
+                for room_no in self.waiting_queue:
+                    # 达到目标温度后的“保温等待”阶段，不参与调度
+                    if temp_hold_waiting.get(str(room_no), False):
+                        continue
+                    item = schedule_items_dict.get(str(room_no))
+                    if not item or not item.now_speed:
+                        continue
+                    item_speed_level = mapping_dict.get(item.now_speed, 0)
                     if item_speed_level > max_speed_in_waiting:
                         max_speed_in_waiting = item_speed_level
-                        max_room_in_waiting = item
-                max_speed_in_waiting_list = list(filter(lambda x: x == max_speed_in_waiting, self.waiting_queue))
-                if len(max_speed_in_waiting_list) > 1:
-                    for item in max_speed_in_waiting_list:
-                        if item.waiting_start_time < earliest_time:
-                            earliest_time = item.waiting_start_time
-                            max_room_in_waiting = item
-                return max_room_in_waiting, max_speed_in_waiting
+                        candidates = [room_no]
+                    elif item_speed_level == max_speed_in_waiting:
+                        candidates.append(room_no)
+
+                if not candidates:
+                    return None, 0
+
+                # 2) 若风速相同，则选择等待时长更长(等待更久)的
+                # 等待时长由 room_wait_time 在每个时间步调度前更新
+                chosen = candidates[0]
+                chosen_wait = int(room_wait_time.get(str(chosen), 0))
+                for room_no in candidates[1:]:
+                    w = int(room_wait_time.get(str(room_no), 0))
+                    if w > chosen_wait:
+                        chosen_wait = w
+                        chosen = room_no
+                    elif w == chosen_wait:
+                        # 若仍相同，优先选房间号更小的
+                        try:
+                            if int(room_no) < int(chosen):
+                                chosen = room_no
+                        except Exception:
+                            if str(room_no) < str(chosen):
+                                chosen = room_no
+
+                return chosen, max_speed_in_waiting
 
             case 'serving':
-                for item1 in self.serving_queue:
-                    item1_speed = schedule_items_dict[str(item1)].now_speed
-                    item1_speed_level = mapping_dict[item1_speed]
-                    if item1_speed_level < min_speed_in_serving:
-                        min_speed_in_serving = item1_speed_level
-                        min_room_in_serving = item1
-                min_speed_in_serving_list = list(filter(lambda x: x == min_speed_in_serving, self.serving_queue))
-                if len(min_speed_in_serving_list) > 1:
-                    for item in min_speed_in_serving_list:
-                        if item.serving_start_time < earliest_time:
-                            earliest_time = item.serving_start_time
-                            min_room_in_serving = item
-                return min_room_in_serving, min_speed_in_serving
+                # 1) 先按风速优先级筛选出最低优先级的候选房间
+                candidates: list[str] = []
+                for room_no in self.serving_queue:
+                    item = schedule_items_dict.get(str(room_no))
+                    if not item or not item.now_speed:
+                        continue
+                    item_speed_level = mapping_dict.get(item.now_speed, 4)
+                    if item_speed_level < min_speed_in_serving:
+                        min_speed_in_serving = item_speed_level
+                        candidates = [room_no]
+                    elif item_speed_level == min_speed_in_serving:
+                        candidates.append(room_no)
+
+                if not candidates:
+                    return None, 4
+
+                # 2) 若风速相同，则选择服务开始时间最早(服务最久)的
+                chosen = candidates[0]
+                earliest_time = schedule_items_dict.get(str(chosen)).serving_start_time or datetime.datetime.max
+                for room_no in candidates[1:]:
+                    item = schedule_items_dict.get(str(room_no))
+                    serving_start = item.serving_start_time if item else None
+                    serving_start = serving_start or datetime.datetime.max
+                    if serving_start < earliest_time:
+                        earliest_time = serving_start
+                        chosen = room_no
+                    elif serving_start == earliest_time:
+                        # 若仍相同，优先选房间号更小的
+                        try:
+                            if int(room_no) < int(chosen):
+                                chosen = room_no
+                        except Exception:
+                            if str(room_no) < str(chosen):
+                                chosen = room_no
+
+                return chosen, min_speed_in_serving
 
             case _:
                 return False
+
+    def find_longest_serving_with_speed_level(self, speed_level: int):
+        """在服务队列中找出“风速级别=指定值”且“服务最久”的房间。
+
+        规则补充：服务时长为 0 的房间不会被移出服务队列，因此这里直接排除。
+        """
+        chosen = None
+        best_served_steps = -1
+        best_start = datetime.datetime.max
+        for room_no in self.serving_queue:
+            item = schedule_items_dict.get(str(room_no))
+            if not item or not item.now_speed:
+                continue
+            lvl = mapping_dict.get(item.now_speed, 0)
+            if lvl != speed_level:
+                continue
+            served_steps = int(room_service_time.get(str(room_no), 0))
+            if served_steps <= 0:
+                continue
+            start = item.serving_start_time or datetime.datetime.max
+            if served_steps > best_served_steps:
+                best_served_steps = served_steps
+                best_start = start
+                chosen = room_no
+            elif served_steps == best_served_steps:
+                if start < best_start:
+                    best_start = start
+                    chosen = room_no
+                elif start == best_start:
+                    # 若仍相同，优先选房间号更小的
+                    try:
+                        if int(room_no) < int(chosen):
+                            chosen = room_no
+                    except Exception:
+                        if str(room_no) < str(chosen):
+                            chosen = room_no
+        return chosen
 
     async def waiting_queue_to_serving_queue(self, waiting_room, *serving_room):
         """
@@ -89,22 +175,59 @@ class schedule:
         :param serving_room:
         :return:
         """
+        if not waiting_room:
+            return
+
+        # 1) 先把 waiting_room 从等待队列移除（避免中间态长度>2导致误删）
+        self.waiting_queue = [x for x in self.waiting_queue if x != waiting_room]
+
+        # 2) 如需轮转，把 serving_room 从服务队列移出并加入等待队列
         if serving_room:
             serving_room = serving_room[0]
-            self.serving_queue = list(filter(lambda x: x != serving_room, self.serving_queue))
-            schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(
-                microsecond=0)
-            schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(
-                microsecond=0)
-            await add_record(schedule_items_dict[serving_room], "scheduled")
+            if serving_room in self.serving_queue:
+                self.serving_queue = [x for x in self.serving_queue if x != serving_room]
+
+            if serving_room in schedule_items_dict:
+                schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
+                schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+                await add_record(schedule_items_dict[serving_room], "scheduled")
+                schedule_items_dict[serving_room].state = 'waiting'
+
+            # 由服务队列进入等待队列：等待时长清零，从下一个时间步开始累加
+            room_wait_time[str(serving_room)] = 0
+            room_service_time[str(serving_room)] = 0
+            temp_hold_waiting[str(serving_room)] = False
             self.waiting_queue.append(serving_room)
+
+        # 3) waiting_room 进入服务队列
+        if waiting_room in schedule_items_dict:
+            schedule_items_dict[waiting_room].state = "running"
+            schedule_items_dict[waiting_room].waiting_end_time = datetime.datetime.now().replace(microsecond=0)
+            schedule_items_dict[waiting_room].serving_start_time = datetime.datetime.now().replace(microsecond=0)
+        room_wait_time[str(waiting_room)] = 0
+        room_service_time[str(waiting_room)] = 0
+        temp_hold_waiting[str(waiting_room)] = False
+        self.serving_queue.append(waiting_room)
+
+        # 等待队列运行时不限制长度（仅导出表格时显示前2列）
+
+    async def serving_queue_to_waiting_queue(self, serving_room):
+        """将服务队列中的房间移入等待队列（不做补位）。"""
+        if not serving_room:
+            return
+        if serving_room in self.serving_queue:
+            self.serving_queue = [x for x in self.serving_queue if x != serving_room]
+
+        if serving_room in schedule_items_dict:
+            schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
+            schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+            await add_record(schedule_items_dict[serving_room], "scheduled")
             schedule_items_dict[serving_room].state = 'waiting'
 
-        self.waiting_queue = list(filter(lambda x: x != waiting_room, self.waiting_queue))
-        schedule_items_dict[waiting_room].state = "running"
-        schedule_items_dict[waiting_room].waiting_end_time = datetime.datetime.now().replace(microsecond=0)
-        schedule_items_dict[waiting_room].serving_start_time = datetime.datetime.now().replace(microsecond=0)
-        self.serving_queue.append(waiting_room)
+        room_wait_time[str(serving_room)] = 0
+        room_service_time[str(serving_room)] = 0
+        temp_hold_waiting[str(serving_room)] = False
+        self.waiting_queue.append(serving_room)
 
     def query_serving_queue(self):
         logger.debug(
@@ -135,10 +258,63 @@ bill_rate = {'low': 0.33, 'medium': 0.5, 'high': 1}  # 风速费率字典
 # 风速对应的温度变化速率（每10秒变化的温度）
 temp_change_rate = {'low': 0.33, 'medium': 0.5, 'high': 1.0}
 
-time_slot = 10   # 时间片轮转调度中的等待时间，严格按10s时间片
+# 同风速轮转阈值：等待队列需等待 20s（对应 2 个后端 10s 时间片）才允许与服务队列同风速轮转
+time_slot = 20
 
 scheduler = schedule()  # 调度器实例
 schedule_cache = ScheduleCache()  # 缓存实例
+
+# 等待时长计数器（按“时间步”累加），用于同风速 tie-break（等待更久者优先）
+ROOM_NUMBERS = ['101', '102', '103', '104', '105']
+room_wait_time = {room: 0 for room in ROOM_NUMBERS}
+# 记录每个时间步在“调度前”计算出的等待时长快照，用于导出表格
+room_wait_time_snapshot = {room: 0 for room in ROOM_NUMBERS}
+
+# 服务时长计数器（按“时间步”累加），用于时间片调度：服务满 20s(2步)可被轮转出服务队列
+room_service_time = {room: 0 for room in ROOM_NUMBERS}
+room_service_time_snapshot = {room: 0 for room in ROOM_NUMBERS}
+
+# 达到/超过目标温度后的“保温等待”标记：
+# - 房间会立即处于 waiting 且在 waiting_queue 中（写入表格）
+# - 但在回温到“偏离目标至少 1℃”之前，不参与等待队列的优先级调度/时间片调度
+temp_hold_waiting = {room: False for room in ROOM_NUMBERS}
+
+
+def update_wait_time_before_scheduling():
+    """在每个时间步调度前更新等待/服务时长计数器（均按时间步累加）。
+
+    等待时长规则：
+    - 上一个时间步在等待队列中的房间：wait_time += 1
+    - 其他（服务队列/关机/不在任何队列）：wait_time = 0
+
+    服务时长规则：
+    - 上一个时间步在服务队列中的房间：service_time += 1
+    - 其他（等待队列/关机/不在任何队列）：service_time = 0
+    """
+    global room_wait_time, room_wait_time_snapshot, room_service_time, room_service_time_snapshot
+
+    # “保温等待”的房间虽然在 waiting_queue，但不参与调度，也不计入等待时长
+    prev_waiting = set(
+        str(x) for x in scheduler.waiting_queue
+        if not temp_hold_waiting.get(str(x), False)
+    )
+    prev_serving = set(str(x) for x in scheduler.serving_queue)
+
+    for room in ROOM_NUMBERS:
+        if room in prev_waiting:
+            room_wait_time[room] = int(room_wait_time.get(room, 0)) + 1
+        else:
+            # 包含：服务队列、关机/不在队列
+            room_wait_time[room] = 0
+
+        if room in prev_serving:
+            room_service_time[room] = int(room_service_time.get(room, 0)) + 1
+        else:
+            room_service_time[room] = 0
+
+    # 快照用于导出（不受本步调度/关机导致的清零影响）
+    room_wait_time_snapshot = {room: int(room_wait_time.get(room, 0)) for room in ROOM_NUMBERS}
+    room_service_time_snapshot = {room: int(room_service_time.get(room, 0)) for room in ROOM_NUMBERS}
 
 # 时间步记录列表
 step_records = []  # 用于记录每个时间步的状态
@@ -149,6 +325,12 @@ is_recording = False  # 是否正在记录的标志
 test_sync_mode = False  # 是否开启测试文件与调度器的同步
 step_ready_event = threading.Event()  # 用于向测试文件发送“下一步可读”信号
 test_step_counter = 0  # 记录已经完成的时间步编号（与调度步保持一致）
+
+# 测试握手：测试端“已发送完本步所有操作”的ACK
+step_ack_event = threading.Event()  # 测试端确认本步操作已发送完毕
+pending_step_no = None  # 后端当前等待测试端提交ACK的步号（从1开始）
+acked_step_no = None  # 测试端提交的ACK步号
+awaiting_step_ack = False  # 后端是否正在等待ACK
 
 
 def add_task_to_queue(task: ScheduleTask):
@@ -163,26 +345,56 @@ def add_task_to_queue(task: ScheduleTask):
 
 def enable_test_sync():
     """开启测试同步模式，并清空步进信号。"""
-    global test_sync_mode, test_step_counter
+    global test_sync_mode, test_step_counter, pending_step_no, acked_step_no, awaiting_step_ack
     test_sync_mode = True
     test_step_counter = 0
+    pending_step_no = None
+    acked_step_no = None
+    awaiting_step_ack = False
     step_ready_event.clear()
+    step_ack_event.clear()
 
 
 def disable_test_sync():
     """关闭测试同步模式并清空信号。"""
-    global test_sync_mode
+    global test_sync_mode, pending_step_no, acked_step_no, awaiting_step_ack
     test_sync_mode = False
+    pending_step_no = None
+    acked_step_no = None
+    awaiting_step_ack = False
     step_ready_event.clear()
+    step_ack_event.clear()
 
 
 def wait_for_step_signal(timeout: float = 30.0):
-    """阻塞等待调度器完成一步后发出的信号。"""
+    """阻塞等待调度器发出“允许发送下一步操作”的信号。"""
     signaled = step_ready_event.wait(timeout)
     if not signaled:
         return None
     step_ready_event.clear()
     return test_step_counter
+
+
+def submit_step_ack(step_no: int):
+    """测试端提交ACK：表示已发送完该步的所有操作请求。"""
+    global acked_step_no
+    acked_step_no = step_no
+    step_ack_event.set()
+
+
+def wait_for_step_ack(expected_step_no: int, timeout: float = 30.0) -> bool:
+    """后端阻塞等待测试端ACK指定步号。"""
+    global acked_step_no
+    signaled = step_ack_event.wait(timeout)
+    if not signaled:
+        return False
+    # 若ACK步号不匹配，视为无效，继续等待（避免偶发乱序/重复请求）
+    if acked_step_no != expected_step_no:
+        logger.warning(f"Ignore step ack: expected={expected_step_no}, got={acked_step_no}")
+        step_ack_event.clear()
+        return False
+    step_ack_event.clear()
+    return True
 
 
 async def wait_for_step_signal_async(timeout: float = 30.0):
@@ -316,6 +528,8 @@ async def handle_task_queue():
                         # 如果之前设置过风速，恢复上次的风速
                         if room_number in last_speed:
                             item.now_speed = last_speed[room_number]
+                            # 同步到 Room，保证“开机后立刻显示/生效历史风速”
+                            await Room.filter(room_number=room_number).update(speed=item.now_speed)
                         else:
                             # 若无历史风速，默认中档，并立刻同步到Room/last_speed，避免前端看到None
                             item.now_speed = 'medium'
@@ -328,10 +542,23 @@ async def handle_task_queue():
                         else:
                             accumulated_bill[room_number] = 0.0
 
+                    # 开机后应立即进入等待队列，从而在同一时间步内可被调度进入服务队列
+                    if room_number in schedule_items_dict:
+                        item = schedule_items_dict[str(room_number)]
+                        item.state = 'waiting'
+                        temp_hold_waiting[str(room_number)] = False
+                        if room_number not in scheduler.waiting_queue:
+                            scheduler.waiting_queue.append(room_number)
+                            item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+                            room_wait_time[str(room_number)] = 0
+
                     # 对于初次开机的空调，记录其当前室温为初始温度
                     user = await User.filter(room_number=room_number).first()
-                    if user.AC_bill is None:
-                        init_temp[str(room_number)] = room.temperature
+                    if user and user.AC_bill is None:
+                        # 这里用 Room 表的温度作为“初始温度”基准
+                        room = await Room.filter(room_number=room_number).first()
+                        if room:
+                            init_temp[str(room_number)] = room.temperature
                     
                     # 立即更新缓存中的开关状态，确保前端能立即看到变化
                     if user:
@@ -370,9 +597,49 @@ async def handle_task_queue():
                             schedule_items_dict[str(room_number)].target_temp = target_temp
                             schedule_items_dict[str(room_number)].waiting_start_time = datetime.datetime.now().replace(
                                 microsecond=0)
+                            # 新进入等待队列：等待时长从0开始
+                            room_wait_time[str(room_number)] = 0
                         else:
                             # 对于早已开机的空调，直接修改服务对象的值
                             schedule_items_dict[str(room_number)].target_temp = target_temp
+
+                        # 规则补充：若设置目标温度时，当前温度已达到/超过目标温度
+                        # 则应立即进入“保温等待”阶段：在等待队列中写入表格但不参与调度
+                        item = schedule_items_dict[str(room_number)]
+                        try:
+                            current = float(item.current_temp)
+                            target = float(target_temp)
+                        except Exception:
+                            current = None
+                            target = None
+
+                        reached_now = False
+                        if current is not None and target is not None:
+                            if item.mode == 'cold':
+                                reached_now = current <= target
+                            elif item.mode == 'warm':
+                                reached_now = current >= target
+
+                        if reached_now:
+                            # 若正在服务，立刻退出服务队列并记一次“达到目标温度”详单
+                            if item.state == 'running':
+                                if item.room_number in scheduler.serving_queue:
+                                    scheduler.serving_queue.remove(item.room_number)
+                                item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
+                                await add_record(item, 'reach_target_temperature')
+
+                            # 确保在等待队列中（用于表格展示），并进入 hold，不参与调度
+                            item.state = 'waiting'
+                            if item.room_number not in scheduler.waiting_queue:
+                                scheduler.waiting_queue.append(item.room_number)
+                            temp_hold_waiting[str(item.room_number)] = True
+                            item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+                            room_wait_time[str(item.room_number)] = 0
+                            room_service_time[str(item.room_number)] = 0
+                            # 同步 Room 表温度（保持与当前一致，格式化到2位小数）
+                            await Room.filter(room_number=int(item.room_number)).update(
+                                temperature="{:.2f}".format(float(item.current_temp))
+                            )
                         
                         # 保存目标温度，以便关机后再开机时使用
                         last_target_temp[room_number] = target_temp
@@ -396,6 +663,8 @@ async def handle_task_queue():
                             schedule_items_dict[str(room_number)].now_speed = op_value
                             schedule_items_dict[str(room_number)].waiting_start_time = datetime.datetime.now().replace(
                                 microsecond=0)
+                            # 新进入等待队列：等待时长从0开始
+                            room_wait_time[str(room_number)] = 0
                         else:
                             # 如果在服务队列中调风，首先创建新的详单对象，后修改服务对象的值
                             if schedule_items_dict[str(room_number)].state == 'running':
@@ -446,6 +715,9 @@ async def handle_task_queue():
                             else:
                                 new_waiting_queue.append(item)
                         scheduler.waiting_queue[:] = new_waiting_queue
+
+                    # 关机：等待时长清零
+                    room_wait_time[str(room_number)] = 0
 
                     # 若在服务队列中关机，则创建正常详单；若不在，则创建空详单
                     if schedule_items_dict[str(room_number)].state == 'running':
@@ -517,6 +789,13 @@ async def change_room_temperature():
                 await Room.filter(room_number=room.room_number).update(temperature=room.temperature)
 
     for item in list(schedule_items_dict.values()):
+        # 兼容旧逻辑：free 统一视为“保温等待中的 waiting”
+        if item.state == "free":
+            item.state = "waiting"
+            temp_hold_waiting[str(item.room_number)] = True
+            if item.room_number not in scheduler.waiting_queue:
+                scheduler.waiting_queue.append(item.room_number)
+
         # 根据风速获取温度变化速率
         speed = item.now_speed
         delta_temp = temp_change_rate.get(speed, 0.5)  # 默认中风速率
@@ -536,13 +815,23 @@ async def change_room_temperature():
                     # 从服务队列中移除
                     if item.room_number in scheduler.serving_queue:
                         scheduler.serving_queue.remove(item.room_number)
+
+                    # 立即放入等待队列（写入表格），但进入“保温等待”阶段，不参与调度
+                    if item.room_number not in scheduler.waiting_queue:
+                        scheduler.waiting_queue.append(item.room_number)
+                    temp_hold_waiting[str(item.room_number)] = True
+
+                    # 离开服务队列：等待时长清零
+                    room_wait_time[str(item.room_number)] = 0
+                    room_service_time[str(item.room_number)] = 0
                     
                     # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
                     await add_record(item, "reach_target_temperature")
-                    
-                    # 设置为free状态，等待回温1度后再次开机
-                    item.state = "free"
+
+                    # 进入等待状态（但保温等待不参与调度）
+                    item.state = "waiting"
+                    item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
                 else:
                     # 正常降温
                     item.current_temp = str(new_temp)
@@ -562,13 +851,23 @@ async def change_room_temperature():
                     # 从服务队列中移除
                     if item.room_number in scheduler.serving_queue:
                         scheduler.serving_queue.remove(item.room_number)
+
+                    # 立即放入等待队列（写入表格），但进入“保温等待”阶段，不参与调度
+                    if item.room_number not in scheduler.waiting_queue:
+                        scheduler.waiting_queue.append(item.room_number)
+                    temp_hold_waiting[str(item.room_number)] = True
+
+                    # 离开服务队列：等待时长清零
+                    room_wait_time[str(item.room_number)] = 0
+                    room_service_time[str(item.room_number)] = 0
                     
                     # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
                     await add_record(item, "reach_target_temperature")
-                    
-                    # 设置为free状态，等待回温1度后再次开机
-                    item.state = "free"
+
+                    # 进入等待状态（但保温等待不参与调度）
+                    item.state = "waiting"
+                    item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
                 else:
                     # 正常升温
                     item.current_temp = str(new_temp)
@@ -588,51 +887,28 @@ async def change_room_temperature():
                     await Room.filter(room_number=int(item.room_number)).update(
                         temperature="{:.2f}".format(float(item.current_temp)))
 
-        # 对已达到目标温度而进入free状态的空调，回温1度后重新请求服务
-        elif item.state == "free":
-            if item.mode == "cold":
-                # 制冷模式：温度上升（回温）
-                current = float(item.current_temp)
-                target = float(item.target_temp)
-                
-                # 每次回温0.5度
-                new_temp = current + 0.5
-                item.current_temp = str(new_temp)
-                await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(new_temp))
-                
-                # 如果回温超过1度（即当前温度 >= 目标温度 + 1），重新请求服务
-                if new_temp >= target + 1.0:
-                    item.state = "waiting"
-                    schedule_task_temp = ScheduleTask(
-                        room_number=int(item.room_number),
-                        op_type='temperature',
-                        op_value=str(item.target_temp)
-                    )
-                    add_task_to_queue(schedule_task_temp)
-                    logger.info(f"Room {item.room_number} 回温1度，重新请求服务")
+            # 保温等待：回温到“偏离目标至少 1℃”后，才允许参与调度
+            if temp_hold_waiting.get(str(item.room_number), False) and item.target_temp is not None:
+                try:
+                    current = float(item.current_temp)
+                    target = float(item.target_temp)
+                except Exception:
+                    current = None
+                    target = None
 
-            elif item.mode == "warm":
-                # 制热模式：温度下降（回温）
-                current = float(item.current_temp)
-                target = float(item.target_temp)
-                
-                # 每次回温0.5度
-                new_temp = current - 0.5
-                item.current_temp = str(new_temp)
-                await Room.filter(room_number=int(item.room_number)).update(
-                    temperature="{:.2f}".format(new_temp))
-                
-                # 如果回温超过1度（即当前温度 <= 目标温度 - 1），重新请求服务
-                if new_temp <= target - 1.0:
-                    item.state = "waiting"
-                    schedule_task_temp = ScheduleTask(
-                        room_number=int(item.room_number),
-                        op_type='temperature',
-                        op_value=str(item.target_temp)
-                    )
-                    add_task_to_queue(schedule_task_temp)
-                    logger.info(f"Room {item.room_number} 回温1度，重新请求服务")
+                if current is not None and target is not None:
+                    eligible = False
+                    if item.mode == "cold":
+                        eligible = current >= target + 1.0
+                    elif item.mode == "warm":
+                        eligible = current <= target - 1.0
+
+                    if eligible:
+                        temp_hold_waiting[str(item.room_number)] = False
+                        # “重新加入等待队列参与调度”的时刻，从0开始计等待
+                        item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+                        room_wait_time[str(item.room_number)] = 0
+                        logger.info(f"Room {item.room_number} 回温达到阈值，开始参与等待队列调度")
 
 
 def need_step() -> bool:
@@ -651,34 +927,188 @@ async def step_queue():
     :return:
     """
     global schedule_items_dict, mapping_dict, time_slot, scheduler
-    # 当等待队列不空时，执行调度
-    if len(scheduler.waiting_queue) > 0:
-        # 如果当前服务队列不满时，直接将等待对象加入服务队列
-        if len(scheduler.serving_queue) < 3:
-            max_room_in_waiting, max_speed_in_waiting = scheduler.find_earliest_in_queue('waiting')
+    def pick_shortest_waiting(allowed_rooms=None, excluded_rooms=None):
+        allowed = set(allowed_rooms) if allowed_rooms is not None else None
+        excluded = set(excluded_rooms) if excluded_rooms is not None else set()
 
-            await scheduler.waiting_queue_to_serving_queue(max_room_in_waiting)
+        candidates = []
+        for room_no in scheduler.waiting_queue:
+            if temp_hold_waiting.get(str(room_no), False):
+                continue
+            if allowed is not None and room_no not in allowed:
+                continue
+            if room_no in excluded:
+                continue
+            if str(room_no) not in schedule_items_dict:
+                continue
+            candidates.append(room_no)
 
-        else:
-            max_room_in_waiting, max_speed_in_waiting = scheduler.find_earliest_in_queue('waiting')
-            min_room_in_serving, min_speed_in_serving = scheduler.find_earliest_in_queue('serving')
-            # 若等待对象优先级大于服务对象，直接进行调换
-            if max_speed_in_waiting > min_speed_in_serving:
+        if not candidates:
+            return None
 
-                await scheduler.waiting_queue_to_serving_queue(max_room_in_waiting, min_room_in_serving)
-            # 若等待对象优先级等于服务对象，判断等待对象的开始等待时间是否大于20秒（即现实的两分钟），若满足则进行时间片轮转调度
-            elif max_speed_in_waiting == min_speed_in_serving:
-                now = datetime.datetime.now().replace(microsecond=0)
+        def key(room_no):
+            w = int(room_wait_time.get(str(room_no), 0))
+            item = schedule_items_dict.get(str(room_no))
+            t = item.waiting_start_time if item else None
+            t = t or datetime.datetime.max
+            try:
+                r = int(room_no)
+            except Exception:
+                r = str(room_no)
+            return (w, t, r)
 
-                is_time_slot_ago = now - schedule_items_dict[str(max_room_in_waiting)].waiting_start_time
-                if is_time_slot_ago >= datetime.timedelta(seconds=time_slot):
-                    await scheduler.waiting_queue_to_serving_queue(max_room_in_waiting, min_room_in_serving)
-                else:
-                    return "等待"
-            else:
-                return "等待"
-    else:
+        return min(candidates, key=key)
+
+    def pick_longest_waiting(allowed_rooms=None, excluded_rooms=None):
+        """时间片调度时使用：优先选择等待时长最长者（按已更新的 room_wait_time）。"""
+        allowed = set(allowed_rooms) if allowed_rooms is not None else None
+        excluded = set(excluded_rooms) if excluded_rooms is not None else set()
+
+        candidates = []
+        for room_no in scheduler.waiting_queue:
+            if temp_hold_waiting.get(str(room_no), False):
+                continue
+            if allowed is not None and room_no not in allowed:
+                continue
+            if room_no in excluded:
+                continue
+            if str(room_no) not in schedule_items_dict:
+                continue
+            candidates.append(room_no)
+
+        if not candidates:
+            return None
+
+        def key(room_no):
+            # 等待更久者优先；若相同，按 waiting_start_time 更早者，再按房号稳定排序
+            w = int(room_wait_time.get(str(room_no), 0))
+            item = schedule_items_dict.get(str(room_no))
+            t = item.waiting_start_time if item else None
+            t = t or datetime.datetime.max
+            try:
+                r = int(room_no)
+            except Exception:
+                r = str(room_no)
+            # 这里用 -w 让 max 等待优先
+            return (-w, t, r)
+
+        return min(candidates, key=key)
+
+    def pick_best_waiting(excluded_rooms=None):
+        """补位选择：优先风速高；风速相同选等待更久（room_wait_time更大）。"""
+        excluded = set(excluded_rooms) if excluded_rooms is not None else set()
+
+        candidates = []
+        for room_no in scheduler.waiting_queue:
+            if temp_hold_waiting.get(str(room_no), False):
+                continue
+            if room_no in excluded:
+                continue
+            item = schedule_items_dict.get(str(room_no))
+            if not item or not item.now_speed:
+                continue
+            candidates.append(room_no)
+
+        if not candidates:
+            return None
+
+        def key(room_no):
+            item = schedule_items_dict.get(str(room_no))
+            speed_level = mapping_dict.get(item.now_speed, 0) if item and item.now_speed else 0
+            waited_steps = int(room_wait_time.get(str(room_no), 0))
+            t = item.waiting_start_time if item else None
+            t = t or datetime.datetime.max
+            try:
+                r = int(room_no)
+            except Exception:
+                r = str(room_no)
+            # 风速越高越优先；等待越久越优先；waiting_start_time 越早越优先
+            return (-speed_level, -waited_steps, t, r)
+
+        return min(candidates, key=key)
+
+    if len(scheduler.waiting_queue) <= 0:
         return "无需调度"
+
+    # 1) 服务队列未满：从等待队列按规则补位（先风速高，风速相同选等待更久），直至满 3 或等待队列空
+    while len(scheduler.serving_queue) < 3 and len(scheduler.waiting_queue) > 0:
+        next_room, _ = scheduler.find_earliest_in_queue('waiting')
+        if next_room is None:
+            break
+        await scheduler.waiting_queue_to_serving_queue(next_room)
+
+    # 2) 服务队列已满且仍有人等待：执行优先级/时间片调度
+    if len(scheduler.waiting_queue) > 0 and len(scheduler.serving_queue) == 3:
+        max_room_in_waiting, max_speed_in_waiting = scheduler.find_earliest_in_queue('waiting')
+        min_room_in_serving, min_speed_in_serving = scheduler.find_earliest_in_queue('serving')
+
+        if not max_room_in_waiting or not min_room_in_serving:
+            return "等待"
+
+        # 2.1 等待对象优先级更高：直接替换一个
+        if max_speed_in_waiting > min_speed_in_serving:
+            await scheduler.waiting_queue_to_serving_queue(max_room_in_waiting, min_room_in_serving)
+            return
+
+        # 2.2 同风速：时间片轮转（新规则：依据服务时长>=time_slot，可批量移出）
+        if max_speed_in_waiting == min_speed_in_serving:
+            # 时间片调度只有在“等待队列不空且不满足优先级调度”的情况下触发，这里已满足。
+
+            # 触发条件 A：等待队列里最高优先级(同风速)的房间等待达到 20s(2步)
+            waited_steps = int(room_wait_time.get(str(max_room_in_waiting), 0))
+            if waited_steps * 10 >= time_slot:
+                same_speed_serving_room = scheduler.find_longest_serving_with_speed_level(max_speed_in_waiting)
+                if same_speed_serving_room is not None:
+                    # 单次轮转：等待者进入服务；服务队列中“同风速且服务最久”者进入等待
+                    await scheduler.waiting_queue_to_serving_queue(max_room_in_waiting, same_speed_serving_room)
+                    return
+
+            # 触发条件 B：服务队列里存在同风速且服务时长达到 20s(2步) 的房间（可多个）
+            eligible_serving = []
+            for room_no in list(scheduler.serving_queue):
+                item = schedule_items_dict.get(str(room_no))
+                if not item or not item.now_speed:
+                    continue
+                lvl = mapping_dict.get(item.now_speed, 0)
+                if lvl != max_speed_in_waiting:
+                    continue
+                served_steps = int(room_service_time.get(str(room_no), 0))
+                # service_time==0 的房间不会被移出服务队列
+                if served_steps > 0 and served_steps * 10 >= time_slot:
+                    eligible_serving.append(room_no)
+
+            if not eligible_serving:
+                return "等待"
+
+            # 优先把服务最久的先移出（稳定一些）
+            def serving_key(room_no):
+                served_steps = int(room_service_time.get(str(room_no), 0))
+                item = schedule_items_dict.get(str(room_no))
+                start = item.serving_start_time if item else None
+                start = start or datetime.datetime.max
+                try:
+                    r = int(room_no)
+                except Exception:
+                    r = str(room_no)
+                return (-served_steps, start, r)
+
+            eligible_serving.sort(key=serving_key)
+
+            moved_out = []
+            for room_no in eligible_serving:
+                await scheduler.serving_queue_to_waiting_queue(room_no)
+                moved_out.append(room_no)
+
+            # 批量移出后补位：从等待队列选择“风速优先 + 等待最长”进入服务队列
+            while len(scheduler.serving_queue) < 3 and len(scheduler.waiting_queue) > 0:
+                next_room = pick_best_waiting(excluded_rooms=moved_out)
+                if next_room is None:
+                    break
+                await scheduler.waiting_queue_to_serving_queue(next_room)
+
+            return
+
+        return "等待"
 
 
 async def summarize_bill(room_number: int, client_name: str):
@@ -747,7 +1177,9 @@ async def record_step_status():
                 # 记录当前状态
                 record['当前温度'] = current_temp
                 record['目标温度'] = item.target_temp if item.target_temp else None
-                record['风速'] = item.now_speed if item.now_speed else None
+                # 仅当房间在服务队列(运行态)时，才写入当前风速
+                in_service = (item.state == 'running') and (room_num in scheduler.serving_queue)
+                record['风速'] = item.now_speed if (in_service and item.now_speed) else None
                 record['费用'] = round(item.current_bill, 2) if item.current_bill else 0.0
             
             # 注意:last_step_state已在step()开始时保存,这里不需要再保存
@@ -796,6 +1228,10 @@ async def record_step_status():
         if step_records:
             step_records[-1]['服务队列'] = serving_queue_str
             step_records[-1]['等待队列'] = waiting_queue_str
+
+            # 追加 5 个房间的等待时长（调度前快照），用于导出表格排查 tie-break
+            for room in ROOM_NUMBERS:
+                step_records[-1][f'等待时长{room}'] = int(room_wait_time_snapshot.get(room, 0))
         
         logger.info(f"Step {current_step} recorded: Serving={serving_queue_str}, Waiting={waiting_queue_str}")
 
@@ -820,6 +1256,16 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
         rows = []
         for step in range(start_step, end_step + 1):
             row = {'时间(min)': step}
+
+            # 初始化队列列，避免出现历史/脏值
+            for i in range(1, 4):
+                row[f'服务队列{i}'] = ''
+            for i in range(1, 3):
+                row[f'等待队列{i}'] = ''
+
+            # 在等待队列右侧新增 5 列：输出 101~105 每步等待时长
+            for room in ROOM_NUMBERS:
+                row[f'等待时长{room}'] = 0
             
             # 为每个房间添加列，按照图片的格式：房间1, 房间2, 房间3, 房间4, 房间5
             for idx, room_num in enumerate(['101', '102', '103', '104', '105'], 1):
@@ -843,18 +1289,26 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
                 if room_num == '105' and room_records and '服务队列' in room_records[0]:
                     serving_queue_str = room_records[0].get('服务队列', '')
                     waiting_queue_str = room_records[0].get('等待队列', '')
+
+                    allowed_rooms = {'101', '102', '103', '104', '105'}
                     
                     # 解析服务队列(最多3个)
                     if serving_queue_str and serving_queue_str != '空':
                         serving_rooms = [s.strip() for s in serving_queue_str.split(',')]
                     else:
                         serving_rooms = []
+
+                    # 过滤非法房间号，确保只出现101~105
+                    serving_rooms = [r for r in serving_rooms if r in allowed_rooms][:3]
                     
                     # 解析等待队列(最多5个)
                     if waiting_queue_str and waiting_queue_str != '空':
                         waiting_rooms = [s.strip() for s in waiting_queue_str.split(',')]
                     else:
                         waiting_rooms = []
+
+                    # 过滤非法房间号，确保只出现101~105
+                    waiting_rooms = [r for r in waiting_rooms if r in allowed_rooms][:2]
                     
                     # 填充服务队列列(有几个填几个,不填空格)
                     for i, room in enumerate(serving_rooms, 1):
@@ -863,6 +1317,12 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
                     # 填充等待队列列(有几个填几个,不填空格)
                     for i, room in enumerate(waiting_rooms, 1):
                         row[f'等待队列{i}'] = room
+
+                    # 填充等待时长列（从记录里读取，若缺失则保持0）
+                    for room in ROOM_NUMBERS:
+                        key = f'等待时长{room}'
+                        if key in room_records[0]:
+                            row[key] = room_records[0].get(key, 0)
             
             rows.append(row)
         
@@ -878,8 +1338,12 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
             columns_order.append(f'服务队列{i}')
         
         # 添加等待队列列(最多5个)
-        for i in range(1, 6):
+        for i in range(1, 3):
             columns_order.append(f'等待队列{i}')
+
+        # 等待队列右侧追加 5 个房间的等待时长列
+        for room in ROOM_NUMBERS:
+            columns_order.append(f'等待时长{room}')
         
         # 只保留存在的列
         columns_order = [col for col in columns_order if col in df_export.columns]
@@ -906,6 +1370,12 @@ def start_recording():
     last_step_state = {}  # 清空上一步状态记录
     test_step_counter = 0
     step_ready_event.clear()
+    step_ack_event.clear()
+
+    # 重置等待时长计数器（按时间步）
+    for room in ROOM_NUMBERS:
+        room_wait_time[room] = 0
+        room_wait_time_snapshot[room] = 0
     
     # 重置所有房间的当前费用，避免记录之前的费用累加
     for item in list(schedule_items_dict.values()):
@@ -928,7 +1398,10 @@ def stop_recording():
 
 
 async def step():
-    global last_step_state, test_step_counter
+    global last_step_state, test_step_counter, pending_step_no, awaiting_step_ack
+
+    # 0) 调度前：按“上一步队列”规则更新等待时长计数器（用于本步调度 tie-break / 导出）
+    update_wait_time_before_scheduling()
     
     # 0. 在修改任何状态之前,先保存当前所有房间的状态(作为本step的"上一步状态")
     # 这样可以确保record_step_status()中使用的是step开始前的状态,而不是change_room_temperature()修改后的状态
@@ -942,7 +1415,6 @@ async def step():
     await handle_task_queue()
 
     # 3. 执行调度
-    await step_queue()
     await step_queue()
 
     # 4. 记录当前状态(此时温度已更新,可以根据温度变化计算费用)
@@ -964,7 +1436,10 @@ async def step():
 
     # 8. 通知测试脚本本轮时间步已完成，可读取下一步操作
     if test_sync_mode:
-        test_step_counter = max(current_step, 0)
+        # 当前current_step表示刚刚完成的记录步(可能为0)，下一步让测试端发送的步号应从1开始
+        test_step_counter = max(current_step, 0) + 1
+        pending_step_no = test_step_counter
+        awaiting_step_ack = True
         step_ready_event.set()
 
 
@@ -975,6 +1450,14 @@ def scheduler_thread_func():
     try:
         while not stop_event.is_set():
             start_ts = time.time()
+            # 测试同步模式：等待测试端确认“本步操作已全部发送完毕”，再开始执行下一次step()
+            if test_sync_mode and awaiting_step_ack and pending_step_no is not None:
+                # 这里阻塞在调度线程中，不改变record/export的逻辑与步数，只是推迟step()开始
+                while not stop_event.is_set():
+                    ok = wait_for_step_ack(pending_step_no, timeout=1.0)
+                    if ok:
+                        break
+
             loop.run_until_complete(step())
             elapsed = time.time() - start_ts
             wait_time = max(0, 10 - elapsed)

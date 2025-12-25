@@ -190,7 +190,8 @@ class schedule:
             if serving_room in schedule_items_dict:
                 schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
                 schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
-                await add_record(schedule_items_dict[serving_room], "scheduled")
+                # 详单仅记录四类用户操作：开机/关机/调温/调风
+                # 调度导致的出队不写入详单
                 schedule_items_dict[serving_room].state = 'waiting'
 
             # 由服务队列进入等待队列：等待时长清零，从下一个时间步开始累加
@@ -211,9 +212,7 @@ class schedule:
 
         # 记录调度次数与详单
         dispatch_count[str(waiting_room)] = int(dispatch_count.get(str(waiting_room), 0)) + 1
-        item = schedule_items_dict.get(waiting_room)
-        if item:
-            await add_record(item, "dispatch_in", True)
+        # 详单仅记录四类用户操作：开机/关机/调温/调风（调度入队不写入详单）
 
         # 等待队列运行时不限制长度（仅导出表格时显示前2列）
 
@@ -227,7 +226,7 @@ class schedule:
         if serving_room in schedule_items_dict:
             schedule_items_dict[serving_room].serving_end_time = datetime.datetime.now().replace(microsecond=0)
             schedule_items_dict[serving_room].waiting_start_time = datetime.datetime.now().replace(microsecond=0)
-            await add_record(schedule_items_dict[serving_room], "scheduled")
+            # 详单仅记录四类用户操作：开机/关机/调温/调风
             schedule_items_dict[serving_room].state = 'waiting'
 
         room_wait_time[str(serving_room)] = 0
@@ -287,14 +286,30 @@ room_service_time_total_snapshot = {room: 0 for room in ROOM_NUMBERS}
 # 进入服务队列次数（调度次数）
 dispatch_count = {room: 0 for room in ROOM_NUMBERS}
 
-# 测试用计天：测试脚本中每一次“开机->关机”视为 1 天
-# 仅用于用户名以 test 开头的账号；押金=50元/天
-TEST_DEPOSIT_PER_DAY = 50
-test_days_by_user: dict[str, int] = {}
+# 测试规则（仅用于测试脚本账号 u1-u5）：
+# - 住宿费/押金初始为 0
+# - 仅当“测试脚本发出的关机请求”触发时（api层用 op_value='test' 标记）才计 1 天
+# - 每天：住宿费 += 房间单价(101-105: 100,125,150,200,100)，押金 += 50
+TEST_USERS = {f"u{i}" for i in range(1, 6)}
+TEST_DEPOSIT_PER_DAY = 50.0
+ROOM_DAILY_RATE_MAP = {
+    '101': 100.0,
+    '102': 125.0,
+    '103': 150.0,
+    '104': 200.0,
+    '105': 100.0,
+}
+
+# 记录测试脚本“关机次数=天数”
+test_off_days_by_user: dict[str, int] = {}
+
+
+def is_test_user(user_name: str) -> bool:
+    return str(user_name) in TEST_USERS
 
 
 def get_test_days(user_name: str) -> int:
-    return int(test_days_by_user.get(user_name, 0))
+    return int(test_off_days_by_user.get(str(user_name), 0))
 
 # 达到/超过目标温度后的“保温等待”标记：
 # - 房间会立即处于 waiting 且在 waiting_queue 中（写入表格）
@@ -431,42 +446,53 @@ async def add_record(item: ScheduleItem, event: str, *params):
     """
     持久化到数据库中的函数
     主要是记录到DetailedRecord表中
-    创建详单条件为： 关机、调风、被调度出服务队列、达到目标温度
+    创建详单条件为： 开机、关机、调温、调风、被调度出服务队列、达到目标温度
     :param item:
     :param event:
     :param params:
     :return:
     """
     room_number = item.room_number
-    serving_speed = item.now_speed
+    serving_speed = item.now_speed if item.now_speed else 'medium'
+    target_temp = item.target_temp if hasattr(item, 'target_temp') and item.target_temp else None
     user = await User.filter(room_number=room_number).first()
     if user:
         user_name = user.name
-        if params:   # 对于不在服务队列中但却请求的服务对象，创建以下详单，称为空详单
+        # 统一使用后端算法累计费用（与导出表格/前端展示保持一致）
+        # - 运行中：item.current_bill
+        # - 非运行：accumulated_bill(关机后保存的累计)
+        try:
+            current_cost = float(item.current_bill)
+        except Exception:
+            current_cost = float(accumulated_bill.get(str(room_number), 0.0))
+        current_cost = round(float(current_cost or 0.0), 2)
+
+        if params:   # 对于不在服务队列中但却请求的服务对象，创建以下详单（无服务时长）
             await DetailedRecord.create(user_name=user_name,
                                         room_number=room_number,
                                         serving_speed=serving_speed,
-                                        request_time=item.request_time,
+                                        target_temp=target_temp,
+                                        request_time=item.request_time or datetime.datetime.now().replace(microsecond=0),
                                         start_time=None,
                                         end_time=None,
-                                        duration=None,
-                                        amount=0.00,
-                                        Fee_rate=0.00,
+                                        duration=0,
+                                        amount=current_cost,
+                                        Fee_rate=float(bill_rate.get(serving_speed, 0.0)),
                                         event=event)
             return
         # 对于其他情况，生成以下详单
         raw_duration = item.serving_end_time - item.serving_start_time
         duration_seconds = int(math.ceil(raw_duration.total_seconds() / 10) * 10) if raw_duration else 0
-        amount = (duration_seconds / 10) * bill_rate[serving_speed]
         await DetailedRecord.create(user_name=user_name,
                                     room_number=room_number,
                                     serving_speed=serving_speed,
+                                    target_temp=target_temp,
                                     request_time=item.request_time,
                                     start_time=item.serving_start_time,
                                     end_time=item.serving_end_time,
                         duration=duration_seconds,
-                        amount=amount,
-                                    Fee_rate=bill_rate[serving_speed],
+                        amount=current_cost,
+                                    Fee_rate=float(bill_rate.get(serving_speed, 0.0)),
                                     event=event)
         return
     else:
@@ -587,6 +613,10 @@ async def handle_task_queue():
                     # 立即更新缓存中的开关状态，确保前端能立即看到变化
                     if user:
                         schedule_cache.update_is_on(user.name, True)
+                    
+                    # 开机时创建详单记录
+                    if room_number in schedule_items_dict:
+                        await add_record(schedule_items_dict[str(room_number)], "turn_on", True)
 
                 case "temperature":
                     # 首先判断请求温度是否在温控范围内，如果不在则取极限值作为目标温度
@@ -625,7 +655,17 @@ async def handle_task_queue():
                             room_wait_time[str(room_number)] = 0
                         else:
                             # 对于早已开机的空调，直接修改服务对象的值
-                            schedule_items_dict[str(room_number)].target_temp = target_temp
+                            # 如果在服务队列中调温，首先创建新的详单对象
+                            if schedule_items_dict[str(room_number)].state == 'running':
+                                schedule_items_dict[str(room_number)].serving_end_time = datetime.datetime.now().replace(microsecond=0)
+                                await add_record(schedule_items_dict[str(room_number)], "change_temp")
+                                schedule_items_dict[str(room_number)].target_temp = target_temp
+                                schedule_items_dict[str(room_number)].serving_start_time = datetime.datetime.now().replace(microsecond=0)
+                            else:
+                                # 如果不在服务队列中调温，则创建空的详单对象
+                                old_target = schedule_items_dict[str(room_number)].target_temp
+                                schedule_items_dict[str(room_number)].target_temp = target_temp
+                                await add_record(schedule_items_dict[str(room_number)], "change_temp", True)
 
                         # 规则补充：若设置目标温度时，当前温度已达到/超过目标温度
                         # 则应立即进入“保温等待”阶段：在等待队列中写入表格但不参与调度
@@ -650,7 +690,7 @@ async def handle_task_queue():
                                 if item.room_number in scheduler.serving_queue:
                                     scheduler.serving_queue.remove(item.room_number)
                                 item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                                await add_record(item, 'reach_target_temperature')
+                                # 达到目标温度属于系统行为，不写入详单
 
                             # 进入保温等待：移出等待队列、不参与展示/调度，等待回温阈值后再入队
                             item.state = 'waiting'
@@ -757,19 +797,26 @@ async def handle_task_queue():
                     user = await User.filter(room_number=int(room_number)).first()
                     room = await Room.filter(room_number=int(room_number)).first()
 
-                    # 测试文件账单规范：每次“开机->关机”视为 1 天
-                    # 在关机时按天数自动计算住宿费与押金
-                    if user and str(user.name).startswith('test') and room:
-                        test_days_by_user[user.name] = int(test_days_by_user.get(user.name, 0)) + 1
-                        days = int(test_days_by_user[user.name])
-                        accommodation_total = float(room.Accommodation_bill or 0.0) * days
-                        deposit_total = float(TEST_DEPOSIT_PER_DAY) * days
-                        await User.filter(room_number=int(room_number)).update(
-                            Accommodation_bill=accommodation_total,
-                            deposit=deposit_total,
-                        )
-                        schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
-                        schedule_cache.update_deposit(user.name, deposit_total)
+                    # 测试账号 u1-u5：住宿费/押金初始为0，仅当“测试脚本发出的关机”才计一天
+                    if user and room and is_test_user(user.name):
+                        if str(op_value) == 'test':
+                            # 关机次数=天数
+                            test_off_days_by_user[user.name] = int(test_off_days_by_user.get(user.name, 0)) + 1
+
+                            daily_rate = float(ROOM_DAILY_RATE_MAP.get(str(room_number), 0.0))
+                            current_accommodation = float(user.Accommodation_bill or 0.0)
+                            current_deposit = float(user.deposit or 0.0)
+
+                            accommodation_total = round(current_accommodation + daily_rate, 2)
+                            deposit_total = round(current_deposit + TEST_DEPOSIT_PER_DAY, 2)
+
+                            await User.filter(room_number=int(room_number)).update(
+                                Accommodation_bill=accommodation_total,
+                                deposit=deposit_total,
+                            )
+                            schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+                            schedule_cache.update_deposit(user.name, deposit_total)
+
                     # 非测试账号：保持原有逻辑（每次关机住宿费+1天）
                     elif user and room:
                         if user.Accommodation_bill is None:
@@ -861,7 +908,7 @@ async def change_room_temperature():
                     
                     # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                    await add_record(item, "reach_target_temperature")
+                    # 达到目标温度属于系统行为，不写入详单
 
                     # 进入等待状态（但保温等待不参与调度）
                     item.state = "waiting"
@@ -893,7 +940,7 @@ async def change_room_temperature():
                     
                     # 创建详单
                     item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                    await add_record(item, "reach_target_temperature")
+                    # 达到目标温度属于系统行为，不写入详单
 
                     # 进入等待状态（但保温等待不参与调度）
                     item.state = "waiting"
@@ -1492,8 +1539,8 @@ def start_recording():
         room_service_time_total[room] = 0
         room_service_time_total_snapshot[room] = 0
 
-    # 重置测试计天
-    test_days_by_user.clear()
+    # 重置测试计天（仅统计测试脚本关机次数）
+    test_off_days_by_user.clear()
     
     # 重置所有房间的当前费用，避免记录之前的费用累加
     for item in list(schedule_items_dict.values()):

@@ -33,11 +33,12 @@ class DetailedRecord(Model):
     user_name = fields.CharField(max_length=255)
     room_number = fields.IntField()
     serving_speed = fields.CharField(max_length=10)  # high, medium, low
+    target_temp = fields.CharField(max_length=10, null=True)  # 目标温度
     request_time = fields.DatetimeField()
     start_time = fields.DatetimeField(null=True)
     end_time = fields.DatetimeField(null=True)
     duration = fields.IntField(null=True)
     amount = fields.FloatField()
     Fee_rate = fields.FloatField()
-    event = fields.CharField(max_length=40)  # turn_off, reach_target_temperature, change_speed, scheduled
+    event = fields.CharField(max_length=50)  # turn_on, turn_off, change_temp, reach_target_temperature, change_speed, scheduled, dispatch_in
 

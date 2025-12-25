@@ -111,11 +111,10 @@
 
         <el-table-column label="操作" align="center" width="500">
           <template #default="{ row }">
-            <el-button type="primary" plain @click="handleGet(row.room)">获取详单</el-button>
+            <el-button type="primary" plain @click="handleGet(row.id)">获取详单</el-button>
             <el-button type="primary" plain @click="handleLogout(row.id)">办理退房</el-button>
-            <el-button type="success" plain @click="handlePrintACBill(row.id)">打印空调账单</el-button>
-            <el-button type="success" plain @click="handlePrintAccommodationBill(row.id)">打印住宿账单</el-button>
-            <el-button type="warning" plain @click="handlePrintAllBills">打印全部账单</el-button>
+            <el-button type="success" plain @click="handleGetACBill(row.id)">获取账单</el-button>
+            <el-button type="success" plain @click="handleGetAccommodationBill(row.id)">获取住宿账单</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -163,6 +162,7 @@
           <el-table-column label="服务结束时间" prop="end_time"></el-table-column>
           <el-table-column label="服务时长" prop="duration"></el-table-column>
           <el-table-column label="风速" prop="wind_speed"></el-table-column>
+          <el-table-column label="目标温度" prop="target_temp"></el-table-column>
           <el-table-column label="当前费用" prop="current_cost"></el-table-column>
           <el-table-column label="费率" prop="Fee_rate"></el-table-column>
           <el-table-column label="操作" prop="operation"></el-table-column>
@@ -175,6 +175,54 @@
         <span class="dialog-footer">
           <el-button @click="data.formVisible = false">返 回</el-button>
           <el-button type="primary" @click="handlePrint()">打 印</el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      :title="`空调账单 - ${data.selectedUserName}`"
+      width="40%"
+      v-model="data.acBillVisible"
+      :close-on-click-modal="false"
+      destroy-on-close
+    >
+      <div class="card">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="房间号">{{ data.acBillData.房间号 }}</el-descriptions-item>
+          <el-descriptions-item label="入住时间">{{ data.acBillData.入住时间 }}</el-descriptions-item>
+          <el-descriptions-item label="离开时间">{{ data.acBillData.离开时间 || 'N/A' }}</el-descriptions-item>
+          <el-descriptions-item label="空调总费用">￥{{ formatMoney(data.acBillData.空调总费用) }}</el-descriptions-item>
+        </el-descriptions>
+      </div>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button @click="data.acBillVisible = false">返 回</el-button>
+          <el-button type="primary" @click="handlePrintACBillExport()">打 印</el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      :title="`住宿账单 - ${data.selectedUserName}`"
+      width="40%"
+      v-model="data.accommodationBillVisible"
+      :close-on-click-modal="false"
+      destroy-on-close
+    >
+      <div class="card">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="房间号">{{ data.accommodationBillData.房间号 }}</el-descriptions-item>
+          <el-descriptions-item label="入住时间">{{ data.accommodationBillData.入住时间 }}</el-descriptions-item>
+          <el-descriptions-item label="离开时间">{{ data.accommodationBillData.离开时间 || 'N/A' }}</el-descriptions-item>
+          <el-descriptions-item label="住宿总费用">￥{{ formatMoney(data.accommodationBillData.住宿总费用) }}</el-descriptions-item>
+          <el-descriptions-item label="押金">￥{{ formatMoney(data.accommodationBillData.押金) }}</el-descriptions-item>
+          <el-descriptions-item label="餐饮总费用">￥{{ formatMoney(data.accommodationBillData.餐饮总费用) }}</el-descriptions-item>
+        </el-descriptions>
+      </div>
+      <template #footer>
+        <span class="dialog-footer">
+          <el-button @click="data.accommodationBillVisible = false">返 回</el-button>
+          <el-button type="primary" @click="handlePrintAccommodationBillExport()">打 印</el-button>
         </span>
       </template>
     </el-dialog>
@@ -213,12 +261,21 @@ const reserveRules = {
   deposit: [{ type: 'number', required: true, message: '请输入押金', trigger: 'change' }],
 };
 
+const formatMoney = (v) => {
+  if (v === null || v === undefined || v === '' || v === 'N/A') return '0.00';
+  const n = Number(v);
+  if (Number.isNaN(n)) return '0.00';
+  return n.toFixed(2);
+};
+
 const totalData = ref([]);
 
 const data = reactive({
   pageNum: 1,
   pageSize: 9,
   formVisible: false,
+  acBillVisible: false,
+  accommodationBillVisible: false,
   form: {},
   tableData: [],
   total: 0,
@@ -226,6 +283,9 @@ const data = reactive({
   searchResults: [],
   operatorData: [],
   selectedUserName: '',
+  selectedRoomId: '',
+  acBillData: {},
+  accommodationBillData: {},
   reservations: [],
   reserveForm: {
     username: '',
@@ -370,10 +430,10 @@ const fetchAllBills = async () => {
       room: value['房间号'],  // 房间号
       in_time: value['入住时间'],  // 入住时间
       out_time: value['离开时间'] || 'N/A',  // 离开时间，如果没有则为 'N/A'
-      ac_cost: value['空调总费用'] || 'N/A',  // 空调费用，如果没有则为 'N/A'
-      accommodation_cost: value['住宿总费用'] || 'N/A',  // 住宿费用，如果没有则为 'N/A'
-      dining_cost: value['餐饮总费用'] || 0,  // 餐饮费用
-      deposit: value['押金'] || 0  // 押金
+      ac_cost: formatMoney(value['空调总费用']),
+      accommodation_cost: formatMoney(value['住宿总费用']),
+      dining_cost: formatMoney(value['餐饮总费用']),
+      deposit: formatMoney(value['押金']),
     }));
     totalData.value = formattedBills;  // 更新表格数据
     handleCurrentChange(data.pageNum);  // 刷新当前页的数据
@@ -398,18 +458,22 @@ const fetchReservations = async () => {
   }
 };
 
+let intervalId;
+
 onMounted(() => {
   fetchAllBills();
   fetchReservations();
   updateCheckinPrice();
-  const interval = setInterval(() => {
+  intervalId = setInterval(() => {
     fetchAllBills();
     fetchReservations();
   }, 5000);
+});
 
-  onUnmounted(() => {
-    clearInterval(interval);
-  });
+onUnmounted(() => {
+  if (intervalId) {
+    clearInterval(intervalId);
+  }
 });
 
 const handleCurrentChange = (pageNum) => {
@@ -450,9 +514,10 @@ const fetchDetail = async (userName) => {
     const detailData = response;
     data.operatorData = detailData.map(item => ({
       room: item['房间号'],               // 房间号
-      current_cost: item['当前费用'],        // 当前费用
-      Fee_rate: item['费率'],
+      current_cost: formatMoney(item['当前费用']),        // 当前费用
+      Fee_rate: formatMoney(item['费率']),
       wind_speed: item['风速'],             // 风速
+      target_temp: item['目标温度'] || 'N/A', // 目标温度
       operation: item['操作'],             // 操作
       operation_time: item['操作时间'],     // 操作时间
       extra_param: item['额外参数'] || 'N/A', // 额外参数，若没有则为 'N/A'
@@ -466,9 +531,9 @@ const fetchDetail = async (userName) => {
   }
 };
 
-const handlePrintACBill = async (userName) => {
+const handlePrintACBillExport = async () => {
   try {
-    const response = await request.get(`/export_ac_bill/${userName}`);
+    const response = await request.get(`/export_ac_bill/${data.selectedUserName}`);
     if (response === "succeed") {
       ElMessageBox.alert('空调账单打印成功', '信息', {
         confirmButtonText: '确定'
@@ -486,10 +551,25 @@ const handlePrintACBill = async (userName) => {
   }
 };
 
-// 打印住宿账单
-const handlePrintAccommodationBill = async (userName) => {
+const handleGetACBill = async (userName) => {
   try {
-    const response = await request.get(`/export_accommodation_bill/${userName}`);
+    const response = await request.get(`/get_ac_bill/${userName}`);
+    if (response && !response.error) {
+      data.acBillData = response;
+      data.selectedUserName = userName;
+      data.acBillVisible = true;
+    } else {
+      ElMessage.error(response.error || '获取空调账单失败');
+    }
+  } catch (error) {
+    console.error('Error fetching AC bill:', error);
+    ElMessage.error('获取空调账单失败');
+  }
+};
+
+const handlePrintAccommodationBillExport = async () => {
+  try {
+    const response = await request.get(`/export_accommodation_bill/${data.selectedUserName}`);
     if (response === "succeed") {
       ElMessageBox.alert('住宿账单打印成功', '信息', {
         confirmButtonText: '确定'
@@ -507,27 +587,31 @@ const handlePrintAccommodationBill = async (userName) => {
   }
 };
 
-const handlePrintAllBills = async () => {
+const handleGetAccommodationBill = async (userName) => {
   try {
-    await request.get("/export_all_bill");
-    ElMessageBox.alert('全部账单打印完毕', '信息', {
-      confirmButtonText: '确定'
-    });
+    const response = await request.get(`/get_accommodation_bill/${userName}`);
+    if (response && !response.error) {
+      data.accommodationBillData = response;
+      data.selectedUserName = userName;
+      data.accommodationBillVisible = true;
+    } else {
+      ElMessage.error(response.error || '获取住宿账单失败');
+    }
   } catch (error) {
-    console.error('Error during printing all bills:', error);
+    console.error('Error fetching accommodation bill:', error);
+    ElMessage.error('获取住宿账单失败');
   }
 };
 
-const handleGet = (roomId) => {
-  const userBill = data.tableData.find(bill => bill.room === roomId);
+const handleGet = (userName) => {
+  const userBill = data.tableData.find(bill => bill.id === userName);
   if (userBill) {
-    const userName = userBill.id;
-    data.selectedUserName = userBill.id;
+    data.selectedUserName = userName;
+    data.selectedRoomId = userBill.room;
     fetchDetail(userName);
-    data.selectedRoomId = roomId;
     data.formVisible = true;
   } else {
-    console.error('No user found for room:', roomId);
+    console.error('No user found:', userName);
   }
 };
 

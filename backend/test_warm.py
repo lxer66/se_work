@@ -109,7 +109,7 @@ async def execute_test_step(room_id, operation, *params):
             requests.get(f'http://127.0.0.1:8000/opt/set_wind_speed/{name}/{params[0]}')
 
     elif operation == "power_off":
-        requests.get(f'http://127.0.0.1:8000/opt/power_off/{name}')
+        requests.get(f'http://127.0.0.1:8000/opt/power_off/{name}?from_test=1')
 
     else:  # 如果是空的操作
         print("No operation")

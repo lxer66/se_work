@@ -237,6 +237,11 @@ async def frontdesk_checkin(payload: CheckInRequest):
     accommodation_total = round(float(room_rate) * payload.stay_duration, 2)
     deposit_amount = float(DEPOSIT_PER_DAY * payload.stay_duration)
 
+    # 测试账号规则：u1-u5 的住宿费/押金初始为0，后续仅由“测试脚本关机(from_test=1)”累加
+    if str(payload.name) in {f"u{i}" for i in range(1, 6)}:
+        accommodation_total = 0.0
+        deposit_amount = 0.0
+
     client_id += 1
     existing_user = await User.filter(name=payload.name).first()
     if existing_user:
@@ -642,7 +647,7 @@ async def turn_on(name):
 
 
 @app.get("/opt/power_off/{name}")
-async def turn_off(name):
+async def turn_off(name, from_test: int = 0):
     """
     前端用户页面关空调请求，向schedule_thread中的handle_task_queue函数发出“off”请求
     :param name:
@@ -657,7 +662,7 @@ async def turn_off(name):
             schedule_task_off = ScheduleTask(
                 room_number=room_number,
                 op_type='off',
-                op_value='null'
+                op_value='test' if int(from_test) == 1 else 'null'
             )
             add_task_to_queue(schedule_task_off)
             # 立即更新缓存中的开关状态
@@ -771,26 +776,18 @@ async def get_all_bill():
     bills = {}
     all_users = schedule_cache.served_clients.values()
     for user in all_users:
-        accommodation_bill = user.Accommodation_bill
-        deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
-
-        # 测试文件规范：每次开关机=1天，出账时按计天重算住宿费与押金
-        if str(user.user_name).startswith('test'):
-            days = schedule_thread.get_test_days(user.user_name)
-            room = await Room.filter(room_number=int(user.room_number)).first()
-            daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
-            accommodation_bill = round(daily_rate * days, 2)
-            deposit_amount = float(DEPOSIT_PER_DAY * days)
-            schedule_cache.update_Accommodation_bill(user.user_name, accommodation_bill)
-            schedule_cache.update_deposit(user.user_name, deposit_amount)
+        accommodation_bill = round(float(getattr(user, 'Accommodation_bill', 0.0) or 0.0), 2)
+        deposit_amount = round(float(getattr(user, 'deposit', 0.0) or 0.0), 2)
+        ac_total = round(float(getattr(user, 'AC_bill', 0.0) or 0.0), 2)
+        dining_total = round(float(getattr(user, 'dining_bill', 0.0) or 0.0), 2)
 
         bills[user.user_name] = {
             "房间号": user.room_number,
             "入住时间": user.check_in_time,
             "离开时间": user.check_out_time,
-            "空调总费用": user.AC_bill,
+            "空调总费用": ac_total,
             "住宿总费用": accommodation_bill,
-            "餐饮总费用": user.dining_bill if hasattr(user, 'dining_bill') else 0.0,
+            "餐饮总费用": dining_total,
             "押金": deposit_amount,
         }
     return bills
@@ -804,6 +801,23 @@ async def export_ac_bill(name):
     :return:
     """
     user = await User.filter(name=name).first()
+    if user is None:
+        return "failed"
+
+    # 与前端/all_bill展示保持一致：优先使用缓存中的累计费用（由后端算法实时更新）
+    ac_total = None
+    cache_item = schedule_cache.served_clients.get(name)
+    if cache_item and getattr(cache_item, 'AC_bill', None) is not None:
+        ac_total = float(cache_item.AC_bill)
+    elif user.AC_bill is not None:
+        ac_total = float(user.AC_bill)
+    else:
+        ac_total = 0.0
+    ac_total = round(ac_total, 2)
+
+    # 写回数据库账单（满足“可在生成输出表格最后写入账单”的要求）
+    await User.filter(name=name).update(AC_bill=ac_total)
+    schedule_cache.update_AC_bill(name, ac_total)
     check_in_time = user.check_in_time.replace(tzinfo=None) if isinstance(user.check_in_time,
                                                                           datetime.datetime) else None
     check_out_time = user.check_out_time.replace(tzinfo=None) if isinstance(user.check_out_time,
@@ -812,7 +826,7 @@ async def export_ac_bill(name):
         "房间号": user.room_number,
         "入住时间": check_in_time,
         "离开时间": check_out_time,
-        "空调总费用": user.AC_bill
+        "空调总费用": ac_total
     }
     try:
         df = pd.DataFrame([bill])
@@ -865,49 +879,6 @@ async def export_accommodation_bill(name):
         return "failed"
 
 
-@app.get("/export_all_bill")
-async def export_all_bill():
-    """
-    前端前台营业员的查所有账单请求，打印所有用户的所有账单到项目文件下
-    :return:
-    """
-    bills = []
-    all_users = await User.all()
-    for user in all_users:
-        check_in_time = user.check_in_time.replace(tzinfo=None) if isinstance(user.check_in_time,
-                                                                              datetime.datetime) else None
-        check_out_time = user.check_out_time.replace(tzinfo=None) if isinstance(user.check_out_time,
-                                                                                datetime.datetime) else None
-        accommodation_bill = user.Accommodation_bill
-        deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
-        if str(user.name).startswith('test'):
-            days = schedule_thread.get_test_days(user.name)
-            room = await Room.filter(room_number=int(user.room_number)).first()
-            daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
-            accommodation_bill = round(daily_rate * days, 2)
-            deposit_amount = float(DEPOSIT_PER_DAY * days)
-            await User.filter(name=user.name).update(Accommodation_bill=accommodation_bill, deposit=deposit_amount)
-            schedule_cache.update_Accommodation_bill(user.name, accommodation_bill)
-            schedule_cache.update_deposit(user.name, deposit_amount)
-
-        bill = {
-            "房间号": user.room_number,
-            "入住时间": check_in_time,
-            "离开时间": check_out_time,
-            "空调总费用": user.AC_bill,
-            "住宿总费用": accommodation_bill,
-            "餐饮总费用": user.dining_bill if user.dining_bill else 0.0,
-            "押金": deposit_amount,
-        }
-        bills.append(bill)
-    try:
-        df = pd.DataFrame(bills)
-        print(df)  # 打印DataFrame，检查数据是否已经完全导入
-        df.to_excel("all_bill.xlsx")  # 保存DataFrame到Excel文件
-        return "succeed"
-    except Exception as e:
-        print("Error:", e)  # 打印错误信息，帮助定位问题
-        return "failed"
 
 
 @app.get("/report/daily")
@@ -964,7 +935,8 @@ async def get_ach_commits(name):
     :return:
     """
     ach_commits = []
-    all_detail = await DetailedRecord.filter(user_name=name)
+    allowed_events = {"turn_on", "turn_off", "change_temp", "change_speed"}
+    all_detail = await DetailedRecord.filter(user_name=name, event__in=list(allowed_events))
     for detail in all_detail:
         ach_commit = {
             '房间号': detail.room_number,
@@ -972,15 +944,84 @@ async def get_ach_commits(name):
             '服务开始时间': detail.start_time,
             '服务结束时间': detail.end_time,
             '服务时长': detail.duration,
-            '当前费用': detail.amount,
-            '费率': detail.Fee_rate,
+            '当前费用': round(float(detail.amount or 0.0), 2),
+            '费率': round(float(detail.Fee_rate or 0.0), 2),
             '风速': detail.serving_speed,
+            '目标温度': detail.target_temp,
             '操作': detail.event,
             '操作时间': detail.end_time,
             '额外参数': 'N/A'
         }
         ach_commits.append(ach_commit)
     return ach_commits
+
+
+@app.get("/get_ac_bill/{name}")
+async def get_ac_bill(name):
+    """
+    获取空调账单数据，返回结构化数据供前端对话框显示
+    :param name:
+    :return:
+    """
+    user = await User.filter(name=name).first()
+    if not user:
+        return {"error": "User not found"}
+
+    # 必须保证与/all_bill中“空调总费用”一致：直接返回缓存中的累计费用
+    cache_item = schedule_cache.served_clients.get(name)
+    if cache_item and getattr(cache_item, 'AC_bill', None) is not None:
+        ac_total = float(cache_item.AC_bill)
+    else:
+        ac_total = float(user.AC_bill or 0.0)
+    ac_total = round(ac_total, 2)
+
+    bill_data = {
+        "房间号": user.room_number,
+        "入住时间": user.check_in_time,
+        "离开时间": user.check_out_time,
+        "空调总费用": ac_total
+    }
+    return bill_data
+
+
+@app.get("/get_accommodation_bill/{name}")
+async def get_accommodation_bill(name):
+    """
+    获取住宿账单数据，返回结构化数据供前端对话框显示
+    测试用户按test_days_by_user计数重算住宿费与押金
+    :param name:
+    :return:
+    """
+    user = await User.filter(name=name).first()
+    if not user:
+        return {"error": "User not found"}
+    
+    # 住宿费/押金：测试账号u1-u5只由“测试脚本关机(from_test=1)”累加
+    cache_item = schedule_cache.served_clients.get(name)
+    accommodation_bill = None
+    deposit_amount = None
+    if cache_item:
+        accommodation_bill = getattr(cache_item, 'Accommodation_bill', None)
+        deposit_amount = getattr(cache_item, 'deposit', None)
+
+    accommodation_bill = float(accommodation_bill if accommodation_bill is not None else (user.Accommodation_bill or 0.0))
+    deposit_amount = float(deposit_amount if deposit_amount is not None else (user.deposit or 0.0))
+    dining_bill = float(user.dining_bill or 0.0)
+
+    accommodation_bill = round(accommodation_bill, 2)
+    deposit_amount = round(deposit_amount, 2)
+    dining_bill = round(dining_bill, 2)
+
+    bill_data = {
+        "房间号": user.room_number,
+        "入住时间": user.check_in_time,
+        "离开时间": user.check_out_time,
+        "住宿总费用": accommodation_bill,
+        "餐饮总费用": dining_bill,
+        "押金": deposit_amount,
+        "测试天数": schedule_thread.get_test_days(name) if str(name) in {f"u{i}" for i in range(1, 6)} else None
+    }
+    return bill_data
 
 
 @app.get("/export_ach_commits/{name}")
@@ -1010,6 +1051,7 @@ async def export_ach_commits(name):
             '当前费用': detail.amount,
             '费率': detail.Fee_rate,
             '风速': detail.serving_speed,
+            '目标温度': detail.target_temp,
             '操作': detail.event,
             '操作时间': operation_time,
             '额外参数': 'N/A'
@@ -1051,6 +1093,7 @@ async def export_ach_commits():
             '当前费用': detail.amount,
             '费率': detail.Fee_rate,
             '风速': detail.serving_speed,
+            '目标温度': detail.target_temp,
             '操作': detail.event,
             '操作时间': operation_time,
             '额外参数': 'N/A'

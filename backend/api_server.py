@@ -32,6 +32,7 @@ from scheduler import (
 )
 import scheduler.schedule_thread as schedule_thread
 from scheduler.schedule_thread import export_step_records_to_excel, last_target_temp, last_speed
+import scheduler.schedule_thread as schedule_thread
 
 
 @asynccontextmanager
@@ -770,14 +771,27 @@ async def get_all_bill():
     bills = {}
     all_users = schedule_cache.served_clients.values()
     for user in all_users:
+        accommodation_bill = user.Accommodation_bill
+        deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
+
+        # 测试文件规范：每次开关机=1天，出账时按计天重算住宿费与押金
+        if str(user.user_name).startswith('test'):
+            days = schedule_thread.get_test_days(user.user_name)
+            room = await Room.filter(room_number=int(user.room_number)).first()
+            daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
+            accommodation_bill = round(daily_rate * days, 2)
+            deposit_amount = float(DEPOSIT_PER_DAY * days)
+            schedule_cache.update_Accommodation_bill(user.user_name, accommodation_bill)
+            schedule_cache.update_deposit(user.user_name, deposit_amount)
+
         bills[user.user_name] = {
             "房间号": user.room_number,
             "入住时间": user.check_in_time,
             "离开时间": user.check_out_time,
             "空调总费用": user.AC_bill,
-            "住宿总费用": user.Accommodation_bill,
+            "住宿总费用": accommodation_bill,
             "餐饮总费用": user.dining_bill if hasattr(user, 'dining_bill') else 0.0,
-            "押金": user.deposit if hasattr(user, 'deposit') else 0.0
+            "押金": deposit_amount,
         }
     return bills
 
@@ -822,11 +836,24 @@ async def export_accommodation_bill(name):
                                                                           datetime.datetime) else None
     check_out_time = user.check_out_time.replace(tzinfo=None) if isinstance(user.check_out_time,
                                                                             datetime.datetime) else None
+    accommodation_bill = user.Accommodation_bill
+    deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
+    if str(name).startswith('test'):
+        days = schedule_thread.get_test_days(name)
+        room = await Room.filter(room_number=int(user.room_number)).first()
+        daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
+        accommodation_bill = round(daily_rate * days, 2)
+        deposit_amount = float(DEPOSIT_PER_DAY * days)
+        await User.filter(name=name).update(Accommodation_bill=accommodation_bill, deposit=deposit_amount)
+        schedule_cache.update_Accommodation_bill(name, accommodation_bill)
+        schedule_cache.update_deposit(name, deposit_amount)
+
     bill = {
         "房间号": user.room_number,
         "入住时间": check_in_time,
         "离开时间": check_out_time,
-        "住宿总费用": user.Accommodation_bill
+        "住宿总费用": accommodation_bill,
+        "押金": deposit_amount,
     }
     try:
         df = pd.DataFrame([bill])
@@ -851,14 +878,26 @@ async def export_all_bill():
                                                                               datetime.datetime) else None
         check_out_time = user.check_out_time.replace(tzinfo=None) if isinstance(user.check_out_time,
                                                                                 datetime.datetime) else None
+        accommodation_bill = user.Accommodation_bill
+        deposit_amount = user.deposit if hasattr(user, 'deposit') else 0.0
+        if str(user.name).startswith('test'):
+            days = schedule_thread.get_test_days(user.name)
+            room = await Room.filter(room_number=int(user.room_number)).first()
+            daily_rate = float(room.Accommodation_bill or 0.0) if room else float(ROOM_RATE_MAP.get(str(user.room_number), 0.0))
+            accommodation_bill = round(daily_rate * days, 2)
+            deposit_amount = float(DEPOSIT_PER_DAY * days)
+            await User.filter(name=user.name).update(Accommodation_bill=accommodation_bill, deposit=deposit_amount)
+            schedule_cache.update_Accommodation_bill(user.name, accommodation_bill)
+            schedule_cache.update_deposit(user.name, deposit_amount)
+
         bill = {
             "房间号": user.room_number,
             "入住时间": check_in_time,
             "离开时间": check_out_time,
             "空调总费用": user.AC_bill,
-            "住宿总费用": user.Accommodation_bill,
+            "住宿总费用": accommodation_bill,
             "餐饮总费用": user.dining_bill if user.dining_bill else 0.0,
-            "押金": user.deposit if hasattr(user, 'deposit') else 0.0
+            "押金": deposit_amount,
         }
         bills.append(bill)
     try:

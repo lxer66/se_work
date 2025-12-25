@@ -209,6 +209,12 @@ class schedule:
         temp_hold_waiting[str(waiting_room)] = False
         self.serving_queue.append(waiting_room)
 
+        # 记录调度次数与详单
+        dispatch_count[str(waiting_room)] = int(dispatch_count.get(str(waiting_room), 0)) + 1
+        item = schedule_items_dict.get(waiting_room)
+        if item:
+            await add_record(item, "dispatch_in", True)
+
         # 等待队列运行时不限制长度（仅导出表格时显示前2列）
 
     async def serving_queue_to_waiting_queue(self, serving_room):
@@ -274,6 +280,22 @@ room_wait_time_snapshot = {room: 0 for room in ROOM_NUMBERS}
 room_service_time = {room: 0 for room in ROOM_NUMBERS}
 room_service_time_snapshot = {room: 0 for room in ROOM_NUMBERS}
 
+# 累积服务时长计数器（从记录开始累计，不随轮转/离队清零），用于导出总服务时长
+room_service_time_total = {room: 0 for room in ROOM_NUMBERS}
+room_service_time_total_snapshot = {room: 0 for room in ROOM_NUMBERS}
+
+# 进入服务队列次数（调度次数）
+dispatch_count = {room: 0 for room in ROOM_NUMBERS}
+
+# 测试用计天：测试脚本中每一次“开机->关机”视为 1 天
+# 仅用于用户名以 test 开头的账号；押金=50元/天
+TEST_DEPOSIT_PER_DAY = 50
+test_days_by_user: dict[str, int] = {}
+
+
+def get_test_days(user_name: str) -> int:
+    return int(test_days_by_user.get(user_name, 0))
+
 # 达到/超过目标温度后的“保温等待”标记：
 # - 房间会立即处于 waiting 且在 waiting_queue 中（写入表格）
 # - 但在回温到“偏离目标至少 1℃”之前，不参与等待队列的优先级调度/时间片调度
@@ -291,7 +313,7 @@ def update_wait_time_before_scheduling():
     - 上一个时间步在服务队列中的房间：service_time += 1
     - 其他（等待队列/关机/不在任何队列）：service_time = 0
     """
-    global room_wait_time, room_wait_time_snapshot, room_service_time, room_service_time_snapshot
+    global room_wait_time, room_wait_time_snapshot, room_service_time, room_service_time_snapshot, room_service_time_total, room_service_time_total_snapshot
 
     # “保温等待”的房间虽然在 waiting_queue，但不参与调度，也不计入等待时长
     prev_waiting = set(
@@ -309,12 +331,14 @@ def update_wait_time_before_scheduling():
 
         if room in prev_serving:
             room_service_time[room] = int(room_service_time.get(room, 0)) + 1
+            room_service_time_total[room] = int(room_service_time_total.get(room, 0)) + 1
         else:
             room_service_time[room] = 0
 
     # 快照用于导出（不受本步调度/关机导致的清零影响）
     room_wait_time_snapshot = {room: int(room_wait_time.get(room, 0)) for room in ROOM_NUMBERS}
     room_service_time_snapshot = {room: int(room_service_time.get(room, 0)) for room in ROOM_NUMBERS}
+    room_service_time_total_snapshot = {room: int(room_service_time_total.get(room, 0)) for room in ROOM_NUMBERS}
 
 # 时间步记录列表
 step_records = []  # 用于记录每个时间步的状态
@@ -628,10 +652,9 @@ async def handle_task_queue():
                                 item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
                                 await add_record(item, 'reach_target_temperature')
 
-                            # 确保在等待队列中（用于表格展示），并进入 hold，不参与调度
+                            # 进入保温等待：移出等待队列、不参与展示/调度，等待回温阈值后再入队
                             item.state = 'waiting'
-                            if item.room_number not in scheduler.waiting_queue:
-                                scheduler.waiting_queue.append(item.room_number)
+                            scheduler.waiting_queue = [x for x in scheduler.waiting_queue if x != item.room_number]
                             temp_hold_waiting[str(item.room_number)] = True
                             item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
                             room_wait_time[str(item.room_number)] = 0
@@ -731,15 +754,30 @@ async def handle_task_queue():
                     else:
                         logger.error("error to create DetailRecord")
 
-                    # 每次关机都更新User下的Accommodation_bill的值，表示居住日期+1
                     user = await User.filter(room_number=int(room_number)).first()
                     room = await Room.filter(room_number=int(room_number)).first()
-                    if user.Accommodation_bill is None:
+
+                    # 测试文件账单规范：每次“开机->关机”视为 1 天
+                    # 在关机时按天数自动计算住宿费与押金
+                    if user and str(user.name).startswith('test') and room:
+                        test_days_by_user[user.name] = int(test_days_by_user.get(user.name, 0)) + 1
+                        days = int(test_days_by_user[user.name])
+                        accommodation_total = float(room.Accommodation_bill or 0.0) * days
+                        deposit_total = float(TEST_DEPOSIT_PER_DAY) * days
                         await User.filter(room_number=int(room_number)).update(
-                            Accommodation_bill=room.Accommodation_bill)
-                    else:
-                        await User.filter(room_number=int(room_number)).update(
-                            Accommodation_bill=user.Accommodation_bill + room.Accommodation_bill)
+                            Accommodation_bill=accommodation_total,
+                            deposit=deposit_total,
+                        )
+                        schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
+                        schedule_cache.update_deposit(user.name, deposit_total)
+                    # 非测试账号：保持原有逻辑（每次关机住宿费+1天）
+                    elif user and room:
+                        if user.Accommodation_bill is None:
+                            await User.filter(room_number=int(room_number)).update(
+                                Accommodation_bill=room.Accommodation_bill)
+                        else:
+                            await User.filter(room_number=int(room_number)).update(
+                                Accommodation_bill=user.Accommodation_bill + room.Accommodation_bill)
 
                     await summarize_bill(int(room_number), user.name)
 
@@ -812,13 +850,9 @@ async def change_room_temperature():
                     await Room.filter(room_number=int(item.room_number)).update(
                         temperature=item.target_temp)
                     
-                    # 从服务队列中移除
+                    # 从服务队列中移除，并进入保温，不加入等待队列
                     if item.room_number in scheduler.serving_queue:
                         scheduler.serving_queue.remove(item.room_number)
-
-                    # 立即放入等待队列（写入表格），但进入“保温等待”阶段，不参与调度
-                    if item.room_number not in scheduler.waiting_queue:
-                        scheduler.waiting_queue.append(item.room_number)
                     temp_hold_waiting[str(item.room_number)] = True
 
                     # 离开服务队列：等待时长清零
@@ -848,13 +882,9 @@ async def change_room_temperature():
                     await Room.filter(room_number=int(item.room_number)).update(
                         temperature=item.target_temp)
                     
-                    # 从服务队列中移除
+                    # 从服务队列中移除，并进入保温，不加入等待队列
                     if item.room_number in scheduler.serving_queue:
                         scheduler.serving_queue.remove(item.room_number)
-
-                    # 立即放入等待队列（写入表格），但进入“保温等待”阶段，不参与调度
-                    if item.room_number not in scheduler.waiting_queue:
-                        scheduler.waiting_queue.append(item.room_number)
                     temp_hold_waiting[str(item.room_number)] = True
 
                     # 离开服务队列：等待时长清零
@@ -888,6 +918,29 @@ async def change_room_temperature():
                         temperature="{:.2f}".format(float(item.current_temp)))
 
             # 保温等待：回温到“偏离目标至少 1℃”后，才允许参与调度
+            # 若当前温度已偏离目标（冷模式低于、热模式高于），也需要临时退出等待队列，等回温后再参与调度
+            if (not temp_hold_waiting.get(str(item.room_number), False)) and item.target_temp is not None:
+                try:
+                    current = float(item.current_temp)
+                    target = float(item.target_temp)
+                except Exception:
+                    current = None
+                    target = None
+
+                if current is not None and target is not None:
+                    offside = False
+                    if item.mode == "cold" and current <= target:
+                        offside = True
+                    elif item.mode == "warm" and current >= target:
+                        offside = True
+
+                    if offside:
+                        temp_hold_waiting[str(item.room_number)] = True
+                        scheduler.waiting_queue = [x for x in scheduler.waiting_queue if x != item.room_number]
+                        room_wait_time[str(item.room_number)] = 0
+                        room_service_time[str(item.room_number)] = 0
+                        item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
+
             if temp_hold_waiting.get(str(item.room_number), False) and item.target_temp is not None:
                 try:
                     current = float(item.current_temp)
@@ -908,6 +961,8 @@ async def change_room_temperature():
                         # “重新加入等待队列参与调度”的时刻，从0开始计等待
                         item.waiting_start_time = datetime.datetime.now().replace(microsecond=0)
                         room_wait_time[str(item.room_number)] = 0
+                        if item.room_number not in scheduler.waiting_queue:
+                            scheduler.waiting_queue.append(item.room_number)
                         logger.info(f"Room {item.room_number} 回温达到阈值，开始参与等待队列调度")
 
 
@@ -1221,17 +1276,44 @@ async def record_step_status():
     
     if is_recording and current_step > 0:
         # 记录服务队列和等待队列
-        serving_queue_str = ', '.join(scheduler.serving_queue) if scheduler.serving_queue else '空'
-        waiting_queue_str = ', '.join(scheduler.waiting_queue) if scheduler.waiting_queue else '空'
+        queue_details = {
+            'serving_order': list(scheduler.serving_queue),
+            'waiting_order': [x for x in scheduler.waiting_queue if not temp_hold_waiting.get(str(x), False)],
+            'serving': {},
+            'waiting': {}
+        }
+
+        for room in queue_details['serving_order']:
+            item = schedule_items_dict.get(str(room))
+            queue_details['serving'][room] = {
+                'service_steps': int(room_service_time_snapshot.get(str(room), 0)),
+                'service_steps_total': int(room_service_time_total_snapshot.get(str(room), 0)),
+                'speed': item.now_speed if item else None
+            }
+        for room in queue_details['waiting_order']:
+            item = schedule_items_dict.get(str(room))
+            queue_details['waiting'][room] = {
+                'service_steps': int(room_service_time_snapshot.get(str(room), 0)),
+                'service_steps_total': int(room_service_time_total_snapshot.get(str(room), 0)),
+                'speed': item.now_speed if item else None
+            }
+
+        serving_queue_str = ', '.join(queue_details['serving_order']) if queue_details['serving_order'] else '空'
+        waiting_queue_str = ', '.join(queue_details['waiting_order']) if queue_details['waiting_order'] else '空'
         
         # 添加队列信息到最后一条记录
         if step_records:
             step_records[-1]['服务队列'] = serving_queue_str
             step_records[-1]['等待队列'] = waiting_queue_str
+            step_records[-1]['队列详情'] = queue_details
 
             # 追加 5 个房间的等待时长（调度前快照），用于导出表格排查 tie-break
             for room in ROOM_NUMBERS:
                 step_records[-1][f'等待时长{room}'] = int(room_wait_time_snapshot.get(room, 0))
+
+            # 追加调度次数（进入服务队列次数）
+            for room in ROOM_NUMBERS:
+                step_records[-1][f'调度次数{room}'] = int(dispatch_count.get(room, 0))
         
         logger.info(f"Step {current_step} recorded: Serving={serving_queue_str}, Waiting={waiting_queue_str}")
 
@@ -1257,6 +1339,9 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
         for step in range(start_step, end_step + 1):
             row = {'时间(min)': step}
 
+            # 服务队列前空一列
+            row['服务队列空'] = ''
+
             # 初始化队列列，避免出现历史/脏值
             for i in range(1, 4):
                 row[f'服务队列{i}'] = ''
@@ -1266,6 +1351,10 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
             # 在等待队列右侧新增 5 列：输出 101~105 每步等待时长
             for room in ROOM_NUMBERS:
                 row[f'等待时长{room}'] = 0
+
+            # 在等待队列右侧新增 5 列：调度次数
+            for room in ROOM_NUMBERS:
+                row[f'调度次数{room}'] = 0
             
             # 为每个房间添加列，按照图片的格式：房间1, 房间2, 房间3, 房间4, 房间5
             for idx, room_num in enumerate(['101', '102', '103', '104', '105'], 1):
@@ -1307,20 +1396,39 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
                     else:
                         waiting_rooms = []
 
+                    queue_detail = room_records[0].get('队列详情', {}) if room_records else {}
+
                     # 过滤非法房间号，确保只出现101~105
+                    serving_rooms = [r for r in serving_rooms if r in allowed_rooms][:3]
                     waiting_rooms = [r for r in waiting_rooms if r in allowed_rooms][:2]
-                    
+
+                    def fmt_queue_entry(room, role):
+                        if not room:
+                            return ''
+                        info = queue_detail.get(role, {}).get(room, {}) if isinstance(queue_detail, dict) else {}
+                        steps_total = int(info.get('service_steps_total', info.get('service_steps', 0)))
+                        # 约定：后端每个时间步=10s；导出时按“10s 视为 1 分钟”换算并四舍五入
+                        minutes = int(round(steps_total))
+                        speed_code = {'low': 'L', 'medium': 'M', 'high': 'H'}.get(info.get('speed'), '')
+                        return f"{room}/{minutes}/{speed_code}"
+
                     # 填充服务队列列(有几个填几个,不填空格)
                     for i, room in enumerate(serving_rooms, 1):
-                        row[f'服务队列{i}'] = room
+                        row[f'服务队列{i}'] = fmt_queue_entry(room, 'serving')
                     
                     # 填充等待队列列(有几个填几个,不填空格)
                     for i, room in enumerate(waiting_rooms, 1):
-                        row[f'等待队列{i}'] = room
+                        row[f'等待队列{i}'] = fmt_queue_entry(room, 'waiting')
 
                     # 填充等待时长列（从记录里读取，若缺失则保持0）
                     for room in ROOM_NUMBERS:
                         key = f'等待时长{room}'
+                        if key in room_records[0]:
+                            row[key] = room_records[0].get(key, 0)
+
+                    # 填充调度次数列
+                    for room in ROOM_NUMBERS:
+                        key = f'调度次数{room}'
                         if key in room_records[0]:
                             row[key] = room_records[0].get(key, 0)
             
@@ -1334,6 +1442,7 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
             columns_order.extend([f'房间{i}_当前', f'房间{i}_目标', f'房间{i}_风速', f'房间{i}_费用'])
         
         # 添加服务队列列(最多3个)
+        columns_order.append('服务队列空')
         for i in range(1, 4):
             columns_order.append(f'服务队列{i}')
         
@@ -1344,6 +1453,8 @@ def export_step_records_to_excel(filename='schedule_records.xlsx'):
         # 等待队列右侧追加 5 个房间的等待时长列
         for room in ROOM_NUMBERS:
             columns_order.append(f'等待时长{room}')
+        for room in ROOM_NUMBERS:
+            columns_order.append(f'调度次数{room}')
         
         # 只保留存在的列
         columns_order = [col for col in columns_order if col in df_export.columns]
@@ -1372,10 +1483,17 @@ def start_recording():
     step_ready_event.clear()
     step_ack_event.clear()
 
-    # 重置等待时长计数器（按时间步）
+    # 重置等待/服务时长计数器（按时间步）
     for room in ROOM_NUMBERS:
         room_wait_time[room] = 0
         room_wait_time_snapshot[room] = 0
+        room_service_time[room] = 0
+        room_service_time_snapshot[room] = 0
+        room_service_time_total[room] = 0
+        room_service_time_total_snapshot[room] = 0
+
+    # 重置测试计天
+    test_days_by_user.clear()
     
     # 重置所有房间的当前费用，避免记录之前的费用累加
     for item in list(schedule_items_dict.values()):

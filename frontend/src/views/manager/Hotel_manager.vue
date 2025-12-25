@@ -1,137 +1,133 @@
 <template>
   <div class="container">
-    <div class="card search-bar">
-      <el-input
-        style="width: 300px; margin-right: 10px"
-        placeholder="请输入房间号查询"
-        v-model="data.searchQuery"
-      ></el-input>
-      <el-button type="primary" @click="handleSearch">查询</el-button>
-      <el-button type="info" @click="handleReset">重置</el-button>
-    </div>
+    <div
+      v-for="room in rooms"
+      :key="room.id"
+      class="card room-card"
+      v-loading="room.loading"
+    >
+      <div class="room-header">
+        <div class="room-title">房间 {{ room.id }}</div>
+        <div class="room-nav">
+          <el-button class="nav-btn" @click="changeDay(room.id, -1)">&lt;</el-button>
+          <div class="room-date">{{ room.date }}</div>
+          <el-button class="nav-btn" @click="changeDay(room.id, +1)">&gt;</el-button>
+        </div>
+      </div>
 
-    <div class="card">
-      <el-table stripe :data="data.tableData" style="width: 100%;">
-        <el-table-column label="房间号" prop="id" width="70"></el-table-column>
-        <el-table-column label="空调状态" prop="status"></el-table-column>
-        <el-table-column label="当前风速" prop="wind"></el-table-column>
-        <el-table-column label="当前温度" prop="temp"></el-table-column>
-        <el-table-column label="目标温度" prop="temptar"></el-table-column>
-        <el-table-column label="使用时长" prop="time"></el-table-column>
-        <el-table-column label="累计费用" prop="cost"></el-table-column>
-      </el-table>
-    </div>
-
-    <div class="card">
-      <el-pagination
-        background
-        layout="prev, pager, next"
-        :page-size="data.pageSize"
-        v-model:current-page="data.pageNum"
-        v-model:page-size="data.pageSize"
-        @current-change="handleCurrentChange"
-        :total="data.total"
-      />
+      <div class="room-body">
+        <div class="metric">
+          <div class="label">空调总费用</div>
+          <div class="value">￥{{ room.data.total_fee }}</div>
+        </div>
+        <div class="metric">
+          <div class="label">服务时长(分钟)</div>
+          <div class="value">{{ room.data.total_duration_minutes }}</div>
+        </div>
+        <div class="metric">
+          <div class="label">调度次数</div>
+          <div class="value">{{ room.data.dispatch_count }}</div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import request from "@/utils/request";
-import { reactive, onMounted, onBeforeUnmount, ref } from "vue";
+import { onMounted, reactive } from 'vue'
+import request from '@/utils/request'
+import { ElMessage } from 'element-plus'
 
-let refreshInterval;
+const ROOM_IDS = ['101', '102', '103', '104', '105']
 
-const totalData = ref([]);
+const rooms = reactive(
+  ROOM_IDS.map((id) => ({
+    id,
+    date: '',
+    loading: false,
+    data: {
+      total_fee: '0.00',
+      total_duration_minutes: 0,
+      dispatch_count: 0,
+    },
+  }))
+)
 
-const data = reactive({
-  pageNum: 1,
-  pageSize: 9,
-  tableData: [],
-  total: 0,
-  searchQuery: '',
-  searchResults: [],
-  editFormVisible: false,
-  currentEdit: {},
-});
+const dailyCache = new Map()
 
-const loadRoomDetail = async (roomId) => {
-  try {
-    // 调用后端接口获取房间详细信息
-    const response = await request.get(`/room_details/${roomId}`);
-    if (response.error) {
-      return null;  // 如果返回错误信息，则跳过
+const formatDate = (d) => {
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+const addDays = (dateStr, delta) => {
+  const d = new Date(`${dateStr}T00:00:00`)
+  d.setDate(d.getDate() + delta)
+  return formatDate(d)
+}
+
+const fetchDaily = async (dateStr) => {
+  if (dailyCache.has(dateStr)) {
+    return dailyCache.get(dateStr)
+  }
+  const res = await request.get('/report/daily', { params: { date: dateStr } })
+  const map = {}
+  for (const id of ROOM_IDS) {
+    map[id] = {
+      total_fee: '0.00',
+      total_duration_minutes: 0,
+      dispatch_count: 0,
     }
-    const duration = Number(response['使用时长'] || 0);
-    const durationMin = Math.round(duration / 10); // 10s 为1min，四舍五入取整
-    // 格式化并返回需要的数据
-    return {
-      id: roomId,
-      status: response['空调状态'] ?? '空闲',
-      wind: response['当前风速'] ?? 'None',
-      temp: response['当前温度'] ?? 0,
-      temptar: response['目标温度'] ?? '-',
-      time: durationMin,
-      cost: Number(response['累计费用'] ?? 0).toFixed(2),
-    };
-  } catch (error) {
-    console.warn(`Failed to load details for room ${roomId}:`, error);
-    return null;
   }
-};
-
-const loadAllRoomDetails = async () => {
-  const roomIds = ['101', '102', '103', '104', '105'];  
-  const roomDetailsPromises = roomIds.map(roomId => loadRoomDetail(roomId)); 
-  const roomDetails = await Promise.all(roomDetailsPromises); 
-  totalData.value = roomDetails.filter(detail => detail !== null);  
-  data.total = totalData.value.length;  
-  handleCurrentChange(data.pageNum); 
-};
-
-onMounted(() => {
-  loadAllRoomDetails();  
-  refreshInterval = setInterval(() => {
-    loadAllRoomDetails(); 
-  }, 1000);
-});
-
-onBeforeUnmount(() => {
-  clearInterval(refreshInterval);  
-});
-
-const handleCurrentChange = (pageNum) => {
-  data.pageNum = pageNum;
-  const startIndex = (pageNum - 1) * data.pageSize;
-  const endIndex = startIndex + data.pageSize;
-
-  if (data.searchResults.length > 0) {
-    data.tableData = data.searchResults.slice(startIndex, endIndex);  
-  } else {
-    data.tableData = totalData.value.slice(startIndex, endIndex);  
+  for (const item of res || []) {
+    const roomId = String(item.room)
+    if (!map[roomId]) continue
+    map[roomId] = {
+      total_fee: Number(item.total_fee || 0).toFixed(2),
+      total_duration_minutes: Math.round((item.total_duration || 0) / 60),
+      dispatch_count: item.dispatch_count || 0,
+    }
   }
-};
+  dailyCache.set(dateStr, map)
+  return map
+}
 
-const handleSearch = () => {
-  if (data.searchQuery) {
+const refreshRoom = async (roomId) => {
+  const room = rooms.find((r) => r.id === roomId)
+  if (!room) return
 
-    data.searchResults = totalData.value.filter((item) =>
-      Object.values(item).some(value =>
-        value.toString().toLowerCase().includes(data.searchQuery.toLowerCase())
-      )
-    );
-    handleCurrentChange(1); 
-  } else {
-    data.searchResults = [];
-    handleCurrentChange(1);
+  room.loading = true
+  try {
+    const daily = await fetchDaily(room.date)
+    room.data = daily[roomId] || {
+      total_fee: '0.00',
+      total_duration_minutes: 0,
+      dispatch_count: 0,
+    }
+  } catch (e) {
+    console.error(e)
+    ElMessage.error('加载日报表失败')
+  } finally {
+    room.loading = false
   }
-};
+}
 
-const handleReset = () => {
-  data.searchQuery = '';  
-  data.searchResults = [];
-  handleCurrentChange(1);  
-};
+const changeDay = async (roomId, delta) => {
+  const room = rooms.find((r) => r.id === roomId)
+  if (!room || !room.date) return
+  room.date = addDays(room.date, delta)
+  await refreshRoom(roomId)
+}
+
+onMounted(async () => {
+  const today = formatDate(new Date())
+  for (const room of rooms) {
+    room.date = today
+  }
+  await Promise.all(rooms.map((r) => refreshRoom(r.id)))
+})
 </script>
 
 <style scoped>
@@ -139,35 +135,67 @@ const handleReset = () => {
   padding: 20px;
   background: linear-gradient(135deg, #e0e7ff, #c7d2fe);
   border-radius: 20px;
-  box-shadow: 0 15px 30px rgba(0, 0, 0, 0.1);
 }
 
 .card {
   background: #ffffff;
   border-radius: 20px;
-  padding: 20px;
-  margin-bottom: 20px;
+  padding: 16px;
+  margin-bottom: 16px;
   box-shadow: 0 10px 20px rgba(0, 0, 0, 0.1);
-  transition: transform 0.3s ease, box-shadow 0.3s ease;
 }
 
-.card:hover {
-  transform: translateY(-5px);
-  box-shadow: 0 15px 25px rgba(0, 0, 0, 0.15);
-}
-
-.search-bar {
+.room-header {
   display: flex;
-  justify-content: center;
+  justify-content: space-between;
   align-items: center;
-  margin-bottom: 20px;
+  margin-bottom: 12px;
 }
 
-.el-button {
-  transition: background 0.3s ease, transform 0.3s ease;
+.room-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #222;
 }
 
-.el-button:hover {
-  transform: translateY(-2px);
+.room-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nav-btn {
+  padding: 0 10px;
+}
+
+.room-date {
+  min-width: 110px;
+  text-align: center;
+  color: #333;
+  font-size: 14px;
+}
+
+.room-body {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.metric {
+  background: #f8f8ff;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.label {
+  color: #666;
+  font-size: 13px;
+}
+
+.value {
+  margin-top: 6px;
+  color: #111;
+  font-size: 18px;
+  font-weight: 700;
 }
 </style>

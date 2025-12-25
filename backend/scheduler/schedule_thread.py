@@ -1050,8 +1050,12 @@ async def change_room_temperature():
                     room_service_time[str(item.room_number)] = 0
                     
                     # 创建详单
-                    item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                    # 达到目标温度属于系统行为，不写入详单
+                    now_ts = datetime.datetime.now().replace(microsecond=0)
+                    item.serving_end_time = now_ts
+                    # 达温停止：结束当前服务段（延迟到本step计费后落库）
+                    if item.serving_start_time:
+                        _enqueue_end_segment(str(item.room_number), "reach_target_temperature", now_ts, now_ts)
+                    _clear_segment(str(item.room_number))
 
                     # 进入等待状态（但保温等待不参与调度）
                     item.state = "waiting"
@@ -1082,8 +1086,12 @@ async def change_room_temperature():
                     room_service_time[str(item.room_number)] = 0
                     
                     # 创建详单
-                    item.serving_end_time = datetime.datetime.now().replace(microsecond=0)
-                    # 达到目标温度属于系统行为，不写入详单
+                    now_ts = datetime.datetime.now().replace(microsecond=0)
+                    item.serving_end_time = now_ts
+                    # 达温停止：结束当前服务段（延迟到本step计费后落库）
+                    if item.serving_start_time:
+                        _enqueue_end_segment(str(item.room_number), "reach_target_temperature", now_ts, now_ts)
+                    _clear_segment(str(item.room_number))
 
                     # 进入等待状态（但保温等待不参与调度）
                     item.state = "waiting"

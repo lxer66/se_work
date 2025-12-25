@@ -28,7 +28,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import request from '@/utils/request'
 import { ElMessage } from 'element-plus'
 
@@ -96,6 +96,14 @@ const fetchDailyReport = async () => {
 
 onMounted(() => {
   selectedDate.value = formatDate(new Date())
+  fetchDailyReport()
+  timer = setInterval(fetchDailyReport, 1000)
+})
+
+let timer = null
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
 })
 </script>
 

@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 import threading
 import asyncio
+import socket
 from loguru import logger
 import pandas as pd
 import datetime
@@ -1274,5 +1275,34 @@ async def stop_recording_endpoint():
 
 
 if __name__ == '__main__':
-    uvicorn.run(app, host='127.0.0.1', port=8000)
-    # uvicorn.run(app, host='172.20.10.9', port=8000)
+    # 固定端口5000
+    def get_local_ips():
+        ips = []
+        # IPv4
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(('8.8.8.8', 80))
+            ips.append(s.getsockname()[0])
+            s.close()
+        except:
+            ips.append('127.0.0.1')
+        # IPv6
+        try:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.connect(('2001:4860:4860::8888', 80))
+            ips.append(f"[{s.getsockname()[0]}]")
+            s.close()
+        except:
+            pass
+        return ips
+
+    port = 5000
+    local_ips = get_local_ips()
+    print("\n" + "="*50)
+    print(f"服务已启动！对外开放的地址如下：")
+    for ip in local_ips:
+        print(f" - http://{ip}:{port}")
+    print("="*50 + "\n")
+
+    # 使用 '0.0.0.0' 监听所有 IPv4 接口，兼容性更好
+    uvicorn.run(app, host='0.0.0.0', port=port)

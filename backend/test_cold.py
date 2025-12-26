@@ -92,20 +92,20 @@ async def execute_test_step(room_id, operation, *params):
     name = 'u' + str(last_digit)
     # 根据操作类型执行相应的空调控制方法
     if operation == "power_on":
-        requests.get(f'http://127.0.0.1:8000/opt/power_on/{name}')
+        requests.get(f'http://127.0.0.1:5000/opt/power_on/{name}')
 
     elif operation == "set_temp":
         # 确保提供了温度参数
         if params:
-            requests.get(f'http://127.0.0.1:8000/opt/set_temp/{name}/{params[0]}')
+            requests.get(f'http://127.0.0.1:5000/opt/set_temp/{name}/{params[0]}')
 
     elif operation == "set_wind_speed":
         # 确保提供了风速参数
         if params:
-            requests.get(f'http://127.0.0.1:8000/opt/set_wind_speed/{name}/{params[0]}')
+            requests.get(f'http://127.0.0.1:5000/opt/set_wind_speed/{name}/{params[0]}')
 
     elif operation == "power_off":
-        requests.get(f'http://127.0.0.1:8000/opt/power_off/{name}?from_test=1')
+        requests.get(f'http://127.0.0.1:5000/opt/power_off/{name}?from_test=1')
 
     else:  # 如果是空的操作
         print("No operation")
@@ -128,7 +128,7 @@ async def check_in_users(mode):
             "deposit": 0.0
         }
         try:
-            res = requests.post('http://127.0.0.1:8000/checkin?from_test=1', json=checkin_payload)
+            res = requests.post('http://127.0.0.1:5000/checkin?from_test=1', json=checkin_payload)
             if res.status_code == 200:
                 print(f"Room {room_number} ({name}) checked in successfully.")
             else:
@@ -138,7 +138,7 @@ async def check_in_users(mode):
 
         # 2. 设置模式
         try:
-            res = requests.get(f'http://127.0.0.1:8000/opt/set_mode/{name}/{mode}')
+            res = requests.get(f'http://127.0.0.1:5000/opt/set_mode/{name}/{mode}')
             if res.status_code == 200:
                 print(f"Room {room_number} mode set to {mode}.")
             else:
@@ -152,7 +152,7 @@ async def run_test_cases():
     # 先办理入住和设置模式
     await check_in_users('cold')
     # 开启同步模式并启动记录
-    requests.get('http://127.0.0.1:8000/test/start_sync')
+    requests.get('http://127.0.0.1:5000/test/start_sync')
     print("已开启测试同步模式，等待后端发出可发送操作的信号")
 
     step_idx = 0  # 0-based index
@@ -160,7 +160,7 @@ async def run_test_cases():
 
     while step_idx < max_steps:
         # 1) 等待后端允许发送该步操作（握手：后端 -> 测试）
-        resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
+        resp = requests.get('http://127.0.0.1:5000/test/wait_step', params={"timeout": 60})
         if resp.status_code != 200:
             raise RuntimeError(f"等待后端时间步放行信号失败: {resp.text}")
         backend_step_to_send = int(resp.json().get('step'))
@@ -182,7 +182,7 @@ async def run_test_cases():
                 await execute_test_step(room_id, operation, *params)
 
         # 3) 通知后端“本步操作已发送完毕”（握手：测试 -> 后端 ACK）
-        ack = requests.get('http://127.0.0.1:8000/test/step_done', params={"step": expected_step_no})
+        ack = requests.get('http://127.0.0.1:5000/test/step_done', params={"step": expected_step_no})
         if ack.status_code != 200:
             raise RuntimeError(f"发送step_done失败: {ack.text}")
         print(f"Step {expected_step_no} operations sent and ACKed")
@@ -190,22 +190,22 @@ async def run_test_cases():
         step_idx += 1
 
     # 再等待一次放行信号，确保最后一步(step26)已被后端执行并写入
-    resp = requests.get('http://127.0.0.1:8000/test/wait_step', params={"timeout": 60})
+    resp = requests.get('http://127.0.0.1:5000/test/wait_step', params={"timeout": 60})
     if resp.status_code != 200:
         raise RuntimeError(f"等待最终放行信号失败: {resp.text}")
 
     # 导出Excel
-    requests.get('http://127.0.0.1:8000/export_schedule_records')
+    requests.get('http://127.0.0.1:5000/export_schedule_records')
     print("已导出调度记录")
 
     # 关闭同步模式
-    requests.get('http://127.0.0.1:8000/test/stop_sync')
+    requests.get('http://127.0.0.1:5000/test/stop_sync')
     print("已停止测试同步模式")
 
 
 if __name__ == '__main__':
     for index in range(5):
         name = "test" + str(index)
-        requests.get(f'http://127.0.0.1:8000/login/{name}/cold')  # 传递 mode 参数
+        requests.get(f'http://127.0.0.1:5000/login/{name}/cold')  # 传递 mode 参数
     asyncio.run(run_test_cases())
 

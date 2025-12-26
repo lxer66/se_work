@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus';
 
 // 创建 axios 实例
 const request = axios.create({
-    baseURL: 'http://127.0.0.1:8000', // FastAPI 服务器地址
+    baseURL: '/api', // 统一走 Vite 代理，支持客户机访问
     timeout: 5000 // 设置超时时间为 5 秒
 });
 

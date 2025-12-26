@@ -924,8 +924,9 @@ async def handle_task_queue():
                                 new_waiting_queue.append(item)
                         scheduler.waiting_queue[:] = new_waiting_queue
 
-                    # 关机：等待时长清零
+                    # 关机：等待时长清零，保温状态清零
                     room_wait_time[str(room_number)] = 0
+                    temp_hold_waiting[str(room_number)] = False
 
                     # 若在服务队列中关机，则创建正常详单；若不在，则创建空详单
                     if str(room_number) in schedule_items_dict:
@@ -939,24 +940,18 @@ async def handle_task_queue():
                             _clear_segment(str(room_number))
                         else:
                             # waiting/free 关机：手动补一条 turn_off 记录用于日报切分天数
-                            try:
-                                user = await User.filter(room_number=int(room_number)).first()
-                                if user:
-                                    await DetailedRecord.create(
-                                        user_name=user.name,
-                                        room_number=int(room_number),
-                                        serving_speed=item.now_speed or 'medium',
-                                        target_temp=item.target_temp,
-                                        request_time=now_ts,
-                                        start_time=now_ts,
-                                        end_time=now_ts,
-                                        duration=0,
-                                        amount=0.0,
-                                        Fee_rate=0.0,
-                                        event='turn_off',
-                                    )
-                            except Exception as e:
-                                logger.error(f"Failed to create turn_off record for waiting room {room_number}: {e}")
+                            # 统一放入 pending_segment_records，确保在 flush_pending_segment_records 中按顺序落库
+                            pending_segment_records.append({
+                                "room": str(room_number),
+                                "event": "turn_off",
+                                "request_time": now_ts,
+                                "start_time": now_ts,
+                                "end_time": now_ts,
+                                "start_cost": _get_cumulative_cost(str(room_number)),
+                                "speed": item.now_speed or 'medium',
+                                "target_temp": item.target_temp,
+                            })
+                            _clear_segment(str(room_number))
 
                     user = await User.filter(room_number=int(room_number)).first()
                     room = await Room.filter(room_number=int(room_number)).first()
@@ -1405,23 +1400,44 @@ async def summarize_bill(room_number: int, client_name: str):
     return total
 
 
+async def update_bills_for_step():
+    """
+    仅计算上一个时间步到当前时间步产生的费用，并更新到 item.current_bill 或 accumulated_bill。
+    必须在 change_room_temperature 之后、handle_task_queue 之前调用。
+    """
+    global last_step_temp, last_step_state, accumulated_bill
+    for room_num in ['101', '102', '103', '104', '105']:
+        room = await Room.filter(room_number=int(room_num)).first()
+        current_temp = float(room.temperature) if room and room.temperature is not None else None
+        
+        if room_num in last_step_temp and room_num in last_step_state and current_temp is not None:
+            last_temp = last_step_temp[room_num]
+            last_state = last_step_state[room_num]
+            if last_state == 'running':
+                temp_diff = abs(current_temp - last_temp)
+                step_cost = temp_diff
+                if room_num in schedule_items_dict:
+                    schedule_items_dict[room_num].current_bill += step_cost
+                    accumulated_bill[room_num] = schedule_items_dict[room_num].current_bill
+                else:
+                    # 这种情况通常发生在 handle_task_queue 之后，但我们现在在它之前调用
+                    accumulated_bill[room_num] = accumulated_bill.get(room_num, 0.0) + step_cost
+        
+        # 更新上一步温度记录，供下一个时间步使用
+        if current_temp is not None:
+            last_step_temp[room_num] = current_temp
+
+
 async def record_step_status():
     """
-    记录当前时间步的所有房间状态和队列情况
-    :return:
+    记录当前时间步的所有房间状态和队列情况。
+    注意：此函数现在仅负责记录状态到 step_records，不再负责计费逻辑。
     """
     global current_step, step_records, is_recording, last_step_temp, last_step_state
-    
-    # 移除 is_recording 的判断，始终进行费用计算
-    # if not is_recording:
-    #     return
     
     if is_recording:
         current_step += 1
     
-    step_end_time = datetime.datetime.now().replace(microsecond=0)
-    step_start_time = step_end_time - datetime.timedelta(seconds=10)
-
     # 为每个房间创建一条记录
     for room_num in ['101', '102', '103', '104', '105']:
         record = {}
@@ -1438,23 +1454,6 @@ async def record_step_status():
         # 检查房间是否有服务对象
         if room_num in schedule_items_dict:
             item = schedule_items_dict[room_num]
-            
-            # 先计算费用(如果有上一步温度记录)
-            # 关键:只有当**上一步**空调在运行(state='running')时才计算费用
-            if room_num in last_step_temp and room_num in last_step_state and current_temp is not None:
-                last_temp = last_step_temp[room_num]
-                last_state = last_step_state[room_num]
-                # 检查上一步空调是否在运行
-                if last_state == 'running':
-                    # 温度变化 = |当前温度 - 上一步温度|
-                    temp_diff = abs(current_temp - last_temp)
-                    # 费用 = 温度变化(1℃=1元)
-                    step_cost = temp_diff
-                    # 累加到当前费用
-                    item.current_bill = item.current_bill + step_cost
-                    # 更新累积费用字典
-                    accumulated_bill[room_num] = item.current_bill
-            
             if is_recording and current_step > 0:
                 # 记录当前状态
                 record['当前温度'] = current_temp
@@ -1463,23 +1462,8 @@ async def record_step_status():
                 in_service = (item.state == 'running') and (room_num in scheduler.serving_queue)
                 record['风速'] = item.now_speed if (in_service and item.now_speed) else None
                 record['费用'] = round(item.current_bill, 2) if item.current_bill else 0.0
-            
-            # 注意:last_step_state已在step()开始时保存,这里不需要再保存
         else:
             # 房间关机或未开机
-            # ⭐ 如果上一步是running,需要计算最后一段的费用(关机前的最后10秒)
-            if room_num in last_step_state and last_step_state[room_num] == 'running':
-                if room_num in last_step_temp and current_temp is not None:
-                    last_temp = last_step_temp[room_num]
-                    temp_diff = abs(current_temp - last_temp)
-                    step_cost = temp_diff
-                    
-                    # 累加到accumulated_bill(因为item已被删除)
-                    if room_num in accumulated_bill:
-                        accumulated_bill[room_num] += step_cost
-                    else:
-                        accumulated_bill[room_num] = step_cost
-            
             if is_recording and current_step > 0:
                 # 即使没有空调对象，也要记录房间的当前状态
                 record['当前温度'] = current_temp
@@ -1489,14 +1473,9 @@ async def record_step_status():
                 # 关机后也显示累积费用
                 record['费用'] = round(accumulated_bill.get(room_num, 0.0), 2)
             
-            # 清除上一步状态记录,避免重复计费
+            # 清除上一步状态记录
             if room_num in last_step_state:
                 del last_step_state[room_num]
-        
-        # 更新上一步温度(为下一次计算做准备)
-        # 重要:无论是否计算费用,都要更新温度记录
-        if current_temp is not None:
-            last_step_temp[room_num] = current_temp
         
         if is_recording and current_step > 0:
             step_records.append(record)
@@ -1756,19 +1735,23 @@ async def step():
     # 1. 先改变温度(让温度变化生效)
     await change_room_temperature()
 
-    # 2. 处理任务队列(处理用户操作)
+    # 2. 计费：计算上一个时间步到当前时间步产生的费用
+    # 注意：必须在 handle_task_queue 之前调用，确保关机前的最后一段费用被计入
+    await update_bills_for_step()
+
+    # 3. 处理任务队列(处理用户操作)
     await handle_task_queue()
 
-    # 3. 执行调度
+    # 4. 执行调度
     await step_queue()
 
-    # 4. 记录当前状态(此时温度已更新,可以根据温度变化计算费用)
+    # 5. 记录当前状态(此时温度已更新, 且操作已生效)
     await record_step_status()
 
-    # 4.5) 计费完成后落库“服务段”详单
+    # 6. 计费完成后落库“服务段”详单
     await flush_pending_segment_records()
 
-    # 5. 汇总账单
+    # 7. 汇总账单
     tasks = []
     for item in list(schedule_items_dict.keys()):
         user = await User.filter(room_number=int(item)).first()
@@ -1776,13 +1759,13 @@ async def step():
             tasks.append(summarize_bill(int(item), user.name))
     results = await asyncio.gather(*tasks)
 
-    # 6. 更新缓存
+    # 8. 更新缓存
     await update_schedule_cache()
 
-    # 7. 查询队列
+    # 9. 查询队列
     scheduler.query_serving_queue()
 
-    # 8. 通知测试脚本本轮时间步已完成，可读取下一步操作
+    # 10. 通知测试脚本本轮时间步已完成，可读取下一步操作
     if test_sync_mode:
         # 当前current_step表示刚刚完成的记录步(可能为0)，下一步让测试端发送的步号应从1开始
         test_step_counter = max(current_step, 0) + 1

@@ -305,7 +305,9 @@ async def frontdesk_reserve(payload: ReserveRequest):
 
     # 使用前端传来的起止日期
     try:
-        check_in_time = datetime.datetime.strptime(payload.check_in_date, "%Y-%m-%d").replace(microsecond=0)
+        # 预定的入住时间默认设为当天 14:00，避免客户在提交当天预定后被立即转为实际入住
+        check_in_date = datetime.datetime.strptime(payload.check_in_date, "%Y-%m-%d")
+        check_in_time = check_in_date.replace(hour=14, minute=0, second=0, microsecond=0)
         estimated_check_out = datetime.datetime.strptime(payload.check_out_date, "%Y-%m-%d").replace(hour=23, minute=59, second=59, microsecond=0)
     except ValueError:
         return {"status": 400, "message": "Invalid date format. Use YYYY-MM-DD."}
@@ -364,59 +366,6 @@ async def frontdesk_reserve(payload: ReserveRequest):
         "planned_check_out": estimated_check_out,
         "deposit": deposit_amount,
         "total_fee": accommodation_total,
-    }
-
-    client_id += 1
-    existing_user = await User.filter(name=payload.name).first()
-    if existing_user:
-        await User.filter(id=existing_user.id).update(
-            identity_card=str(client_id),
-            room_number=room.room_number,
-            check_in_time=check_in_time,
-            check_out_time=estimated_check_out,
-            AC_bill=0.0,
-            Accommodation_bill=accommodation_total,
-            dining_bill=0.0,
-            deposit=deposit_amount
-        )
-        user = await User.filter(id=existing_user.id).first()
-    else:
-        user = await User.create(
-            name=payload.name,
-            identity_card=str(client_id),
-            room_number=room.room_number,
-            check_in_time=check_in_time,
-            check_out_time=estimated_check_out,
-            AC_bill=0.0,
-            Accommodation_bill=accommodation_total,
-            dining_bill=0.0,
-            deposit=deposit_amount
-        )
-
-    await Room.filter(room_number=room.room_number).update(
-        status='occupied',
-        mode=None,
-        speed=None,
-        temperature="26"
-    )
-
-    schedule_thread.init_temp[str(room.room_number)] = 26.0
-
-    schedule_cache.add_client(
-        room_number_str=str(room.room_number),
-        user_name=user.name,
-        temperature="26",
-        check_in_time=check_in_time,
-        deposit=deposit_amount
-    )
-    schedule_cache.update_Accommodation_bill(user.name, accommodation_total)
-    schedule_cache.update_deposit(user.name, deposit_amount)
-
-    return {
-        "status": "OK",
-        "room": room.room_number,
-        "planned_check_out": estimated_check_out,
-        "deposit": deposit_amount,
     }
 
 

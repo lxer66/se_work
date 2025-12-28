@@ -317,7 +317,16 @@ def _start_segment(room_number_str: str, start_ts: datetime.datetime, force: boo
         return
     item = schedule_items_dict.get(room_number_str)
     segment_start_time[room_number_str] = start_ts
-    segment_start_cost[room_number_str] = None  # 在本step计费完成后补齐
+    # 立即记录该段的起始累计费用（使用当前后端累计费用），保证“阶段”与详单一致
+    # 优先使用 accumulated_bill 中保存的累计金额（这是上一步计费后的稳定值），
+    # 如果不存在再回退到 _get_cumulative_cost() 以兼容不同路径产生的值。
+    try:
+        if room_number_str in accumulated_bill and accumulated_bill.get(room_number_str) is not None:
+            segment_start_cost[room_number_str] = float(accumulated_bill.get(room_number_str) or 0.0)
+        else:
+            segment_start_cost[room_number_str] = float(_get_cumulative_cost(room_number_str) or 0.0)
+    except Exception:
+        segment_start_cost[room_number_str] = 0.0
     segment_speed[room_number_str] = (item.now_speed if item and item.now_speed else 'medium')
     segment_target_temp[room_number_str] = (item.target_temp if item else None)
     rooms_started_segment_this_step.add(room_number_str)
@@ -345,6 +354,11 @@ def _clear_segment(room_number_str: str):
     segment_start_cost.pop(room_number_str, None)
     segment_speed.pop(room_number_str, None)
     segment_target_temp.pop(room_number_str, None)
+    # 段结束时立即将当前阶段费用归零（前端实时显示）
+    for user_name, cache_item in schedule_cache.served_clients.items():
+        if hasattr(cache_item, 'room_number') and str(cache_item.room_number) == str(room_number_str):
+            schedule_cache.update_current_segment_cost(user_name, 0.0)
+            break
 
 
 async def flush_pending_segment_records():
@@ -658,34 +672,46 @@ async def update_schedule_cache():
         user_room = user.room_number
         room = await Room.filter(room_number=int(user_room)).first()
         
-        # 1. Calculate Cost using Temp-based logic (item.current_bill / accumulated_bill)
-        # This ensures the display matches the backend's temp-diff based calculation
-        current_cost = 0.0
-        if str(user_room) in schedule_items_dict:
-            current_cost = schedule_items_dict[str(user_room)].current_bill
+        # 1. Calculate cumulative cost using temp-based logic (item.current_bill / accumulated_bill)
+        # This is the backend累计费用（与详单保持一致）
+        cumulative_cost = 0.0
+        room_str = str(user_room)
+        if room_str in schedule_items_dict:
+            cumulative_cost = float(schedule_items_dict[room_str].current_bill or accumulated_bill.get(room_str, 0.0))
         else:
-            current_cost = accumulated_bill.get(str(user_room), 0.0)
+            cumulative_cost = float(accumulated_bill.get(room_str, 0.0))
             
-        # 2. Calculate Duration (Sum of DetailedRecords + Current Segment)
-        usage_record = await DetailedRecord.filter(room_number=int(user_room), user_name=user_name, event='service').annotate(
-            total_time=Sum('duration')).first()
-        
+        # 2. 统一“使用时长”逻辑，和 Hotel_manager.vue 保持一致：
+        # 直接用 room_service_time_total[room]，即累计服务时长（单位：步，每步10s）
         total_seconds = 0
-        if usage_record and usage_record.total_time:
-            total_seconds = usage_record.total_time
-            
-        if str(user_room) in schedule_items_dict:
-            item = schedule_items_dict[str(user_room)]
-            if item.state == 'running' and item.serving_start_time:
-                now = datetime.datetime.now()
-                if now > item.serving_start_time:
-                    current_segment_duration = (now - item.serving_start_time).total_seconds()
-                    total_seconds += current_segment_duration
+        room_str = str(user_room)
+        if room_str in room_service_time_total:
+            total_seconds = int(room_service_time_total[room_str]) * 10
+
+        # 2. 计算当前服务段（阶段）费用：
+        # 若该房间存在 segment_start_cost（已记录起始累计费用），则阶段费 = cumulative - start_cost
+        # 若 start_cost 为 None 且 segment_start_time 存在（本步刚开始段），则按实现与详单一致视为 0
+        current_segment_cost = 0.0
+        start_cost = None
+        if room_str in segment_start_cost:
+            start_cost = segment_start_cost.get(room_str)
+        if start_cost is None:
+            # 如果段已经开始但 start_cost 尚未在 flush 中补齐，阶段费用视为 0
+            if room_str in segment_start_time:
+                current_segment_cost = 0.0
+            else:
+                # 没有段的情况下阶段费用为0
+                current_segment_cost = 0.0
+        else:
+            current_segment_cost = round(max(0.0, float(cumulative_cost - float(start_cost))), 2)
 
         schedule_cache.update_temperature(user_name, room.temperature)
         schedule_cache.update_speed(user_name, room.speed)
-        schedule_cache.update_current_bill(user_name, current_cost)
-        schedule_cache.update_AC_bill(user_name, current_cost)
+        # 累计费用（后端累计值）
+        schedule_cache.update_current_bill(user_name, cumulative_cost)
+        schedule_cache.update_AC_bill(user_name, cumulative_cost)
+        # 当前阶段费用（实时）
+        schedule_cache.update_current_segment_cost(user_name, current_segment_cost)
         schedule_cache.update_Accommodation_bill(user_name, user.Accommodation_bill)
         schedule_cache.update_usage_duration(user_name, total_seconds)
 

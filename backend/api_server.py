@@ -502,6 +502,7 @@ async def get_room_info(name: str):
         '风速': cache_item.speed if cache_item.speed is not None else 'None',
         '当前费用': cache_item.current_bill if cache_item.current_bill is not None else 0.0,
         '累积费用': cache_item.AC_bill if cache_item.AC_bill is not None else 0.0,
+        '当前阶段费用': cache_item.current_segment_cost if hasattr(cache_item, 'current_segment_cost') and cache_item.current_segment_cost is not None else 0.0,
         '空调模式': mode,
         '空调状态': is_on,
         '目标温度': target_temp,

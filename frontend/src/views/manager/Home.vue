@@ -41,6 +41,7 @@
         <div>当前温度: {{ currentTemp.toFixed(1) }}</div>
         <div>当前风速: {{ currentWindSpeed }}</div>
         <div>累积费用: {{ cumulativeCost.toFixed(2) }}</div>
+        <div>当前阶段费用: {{ currentStageCost.toFixed(2) }}</div>
         <div>空调模式: {{ acMode ? (acMode === 'cold' ? '冷' : '热') : '未设置' }}</div>
       </div>
     </div>
@@ -93,6 +94,7 @@ export default {
       currentWindSpeed: 'medium',
       isOn: false,
       cumulativeCost: 0,
+      currentStageCost: 0,
       acMode: '',
       tempInterval: null,
       activeUser: '',
@@ -159,6 +161,7 @@ export default {
             this.windSpeed = this.currentWindSpeed;
           }
           this.cumulativeCost = data['累积费用'] || 0;
+          this.currentStageCost = data['当前阶段费用'] || data['当前费用'] || 0;
           this.acMode = data['空调模式'] || '';
           this.isOn = data['空调状态'];
           if (data['目标温度']) {

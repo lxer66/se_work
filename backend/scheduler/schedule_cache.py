@@ -53,6 +53,14 @@ class ScheduleCache:
             else:
                 return "当前客户不存在"
 
+    def update_current_segment_cost(self, user_name, current_segment_cost):
+        """更新当前服务阶段的费用（实时显示）"""
+        with self.lock:
+            if user_name in self.served_clients:
+                self.served_clients[user_name].current_segment_cost = current_segment_cost
+            else:
+                return "当前客户不存在"
+
     def update_AC_bill(self, user_name, AC_bill):
         with self.lock:
             if user_name in self.served_clients:

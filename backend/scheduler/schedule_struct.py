@@ -47,5 +47,7 @@ class Schedule_cache_item(BaseModel):
     target_temp: str = None  # 目标温度
     dining_bill: float = 0.0  # 餐饮费用
     deposit: float = 0.0  # 押金
+    # 当前服务段（阶段）产生的费用（用于前端实时显示）
+    current_segment_cost: float = 0.0
 
 

@@ -18,18 +18,52 @@ from scheduler.schedule_cache import ScheduleCache
 from sql_utils import DetailedRecord, User, Room
 
 """
-主线程函数，用于处理包括 1.空调操作  2.空调调度  3.空调回温  4.数据库写入
+主线程函数，用于处理包括：
+1. 空调操作（如开关机、调温、调风等）
+2. 空调调度（服务队列与等待队列的分配与轮转，详见 schedule 类）
+3. 空调回温（关机后温度逐步回归初始值）
+4. 数据库写入（详单、用户、房间等信息的持久化）
 
+本文件为空调系统的调度与计费核心，涉及：
+- 调度对象（服务队列、等待队列、分配/轮转）
+- 服务对象（温度变化、费用计算、详单产生）
+注释已详细覆盖上述核心功能，便于理解调度与计费流程。
 """
 
 
 class schedule:
-    """
-    调度对象， 包含 服务队列 和 等待队列， 用于实现调度。其中 ，
-    find_earliest_in_queue 函数用途为 从等待队列选出最适合移入服务队列的对象，从服务队列中选择最适合移入等待队列的对象
-    waiting_queue_to_serving_queue 函数用途为 将服务队列中的对象移入等待队列，将等待队列中的对象移入服务队列
-    query_serving_queue 函数用途为 查询并展示服务队列与等待队列
-    """
+        """
+        调度对象：负责整个空调系统的调度核心。
+        主要功能：
+        1. 服务队列（serving_queue）：当前正在被服务的房间，最多3个，优先级高。
+        2. 等待队列（waiting_queue）：等待被调度进入服务队列的房间，长度不限。
+        3. 服务对象分配与轮转：
+             - find_earliest_in_queue：
+                 * 在等待队列中，优先选择风速最高、等待最久的房间调入服务队列。
+                 * 在服务队列中，优先选择风速最低、服务最久的房间调出。
+             - waiting_queue_to_serving_queue：
+                 * 实现服务队列与等待队列的对象轮转。
+                 * 支持只进不出（服务队列未满）或进出配对（轮转）。
+             - query_serving_queue：
+                 * 查询并展示当前服务队列和等待队列的状态。
+        调度策略详见各方法注释。
+        """
+        # 服务队列（serving_queue）：存放正在被服务的房间号，最多3个。
+        # 等待队列（waiting_queue）：存放等待被服务的房间号，长度不限。
+        # 轮转策略：风速优先，其次等待/服务时长，最后房间号。
+        # 详单与费用相关全局变量说明：
+        # accumulated_bill：每个房间的累计费用（关机不清零）
+        # current_on_start_cost：每次开机时的累计费用（用于当前阶段费用计算）
+        # segment_start_time/segment_start_cost：详单分段起始时间/费用
+        # pending_segment_records：待写入数据库的详单段记录
+        # rooms_started_segment_this_step：本时间步新开始服务段的房间集合
+        # 服务对象分配相关方法：
+        # find_earliest_in_queue：调度决策核心，见下方详细注释
+        # waiting_queue_to_serving_queue：执行队列轮转，见下方详细注释
+        # 服务对象温度变化、费用计算、详单产生相关说明：
+        # 温度变化：change_room_temperature（未展示，负责每步温度变化，关机回温）
+        # 费用计算：update_bills_for_step（每步根据温差累加费用，详见 step_cost 计算）
+        # 详单产生：add_record/flush_pending_segment_records（详单分段写入，详见 SEGMENT_END_EVENTS）
     def __init__(self):
         # 服务队列最多 3 个；等待队列运行时不限制长度（导出表格仅展示前 2 列）
         self.serving_queue = []

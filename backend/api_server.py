@@ -1,3 +1,11 @@
+"""
+后端主接口服务文件。
+主要功能：
+- 提供房间入住、预定、登录、账单、详单、日报等接口，供前端调用。
+- 负责调度主线程的启动与管理，连接数据库，管理房间/用户/详单等核心数据。
+- 业务流程涵盖：入住、预定、退房、空调操作、费用结算、详单导出、日报统计等。
+接口均基于 FastAPI 实现，支持异步与跨域。
+"""
 from typing import Union
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,9 +64,10 @@ async def lifespan(app: FastAPI):
         logger.info("Server stopped gracefully.")
 
 
+# FastAPI 应用实例，生命周期管理由 lifespan 控制（启动/关闭时初始化/关闭数据库、调度线程等）
 app = FastAPI(lifespan=lifespan)
 
-# 跨域通信使用
+# 跨域通信配置，允许所有来源跨域访问，便于前后端分离开发
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -68,10 +77,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 为每个用户设置ID
+# 全局变量说明
+# client_id: 为每个用户分配唯一ID（如需扩展多用户并发可用）
 client_id = 0
 
-# 有服务器端设置空调模式，不同模式对应不同初始温度
+# 房间初始温度配置（冷/热模式）
 init_temp_cold = {
     "101": 32,
     "102": 28,
@@ -88,6 +98,7 @@ init_temp_warm = {
 }
 init_temp = {}
 
+# 允许登录的用户（用户名: 密码）
 allowed_users = {
     "u1": "1",
     "u2": "2",
@@ -101,6 +112,7 @@ allowed_users = {
     "test4": "test",
 }
 
+# 房间价格与押金配置
 ROOM_RATE_MAP = {
     "101": 100,
     "102": 125,
@@ -111,6 +123,7 @@ ROOM_RATE_MAP = {
 DEPOSIT_PER_DAY = 50
 
 # 简单的预定存储（内存版）；实际可改为数据库表
+# reservations: 记录所有预定信息，结构为 dict，包含房间号、用户、起止时间、费用、押金等
 reservations = []  # {room_number:str, user:str, start:datetime, end:datetime, total_fee:float, deposit:float}
 
 

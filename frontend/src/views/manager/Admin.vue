@@ -1,3 +1,11 @@
+<!--
+Admin.vue
+房间管理页面，支持房间信息展示、定时刷新、分页、搜索。
+-->
+<script setup>
+// 房间管理脚本
+// - 定时刷新所有房间信息
+// - 支持分页、搜索、重置
 <template>
   <div class="container">
     <div class="card search-bar">

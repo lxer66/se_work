@@ -1,3 +1,11 @@
+<!--
+Hotel_manager.vue
+酒店经理日报表页面，支持日期选择、自动刷新、数据归一化。
+-->
+<script setup>
+// 日报表脚本
+// - 选择日期获取日报
+// - 自动定时刷新
 <template>
   <div class="container">
     <div class="card controls">

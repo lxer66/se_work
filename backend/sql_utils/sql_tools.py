@@ -1,3 +1,10 @@
+"""
+数据库工具函数。
+主要功能：
+- 初始化数据库（init_db）：创建表结构并初始化房间信息。
+- 关闭数据库（close_db）：断开所有数据库连接。
+"""
+Accommodation_bill = [100, 125, 150, 200, 100]  # 住宿价格列表，对应房间编号顺序
 from tortoise import Tortoise
 
 from server_config.config import bupt_hotel_config
@@ -13,8 +20,10 @@ Accommodation_bill = [100, 125, 150, 200, 100]
 
 async def init_db():
     """
-    初始化数据库，根据酒店参数创建初始房间信息。.db文件之间储存在项目文件夹下
-    :return:
+    初始化数据库：
+    - 创建数据库连接与表结构。
+    - 若无房间记录，则根据酒店参数自动初始化所有房间。
+    - 房间初始状态为 available，价格按 Accommodation_bill 配置。
     """
     await Tortoise.init(
         db_url=DATABASE_URL,
@@ -23,7 +32,7 @@ async def init_db():
     )
     await Tortoise.generate_schemas()
 
-    # 初始化
+    # 初始化房间数据
     room_count = await Room.all().count()
     if room_count == 0:
         # 如果一条记录都没有，那么就要初始化所有房间
@@ -40,5 +49,8 @@ async def init_db():
 
 
 async def close_db():
+    """
+    关闭数据库连接。
+    """
     await Tortoise.close_connections()
 

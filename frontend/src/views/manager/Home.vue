@@ -1,3 +1,12 @@
+<!--
+Home.vue
+用户房间控制页面，支持温度/风速调节、开关机、点餐、轮询刷新。
+-->
+<script>
+// 用户房间控制脚本
+// - 轮询获取房间状态
+// - 支持温度、风速、开关机操作
+// - 点餐功能
 <template>
   <div class="monitor">
     <div class="card control-panel">

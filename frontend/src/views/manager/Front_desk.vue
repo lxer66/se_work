@@ -1,3 +1,12 @@
+<!--
+Front_desk.vue
+前台服务页面，支持入住、预定、账单查询、导出、轮询刷新。
+-->
+<script setup>
+// 前台服务脚本
+// - 办理入住、预定
+// - 查询/导出账单、详单
+// - 轮询刷新数据
 <template>
   <div class="container">
     <div class="card">

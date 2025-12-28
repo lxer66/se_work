@@ -1,3 +1,14 @@
+<!--
+Login.vue
+登录页面，包含账号密码表单、角色判断、登录跳转逻辑。
+-->
+<script setup>
+// 登录页面脚本
+// - 校验用户名密码
+// - 匹配不同角色（用户/管理员/前台/经理）
+// - 登录成功后跳转对应页面
+<style scoped>
+/* 登录页面样式，居中美观 */
 <template>
     <div>
         <div class="login-container">

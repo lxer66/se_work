@@ -1,3 +1,12 @@
+<!--
+Manager.vue
+主界面布局，包含头部、侧边栏、内容区。
+根据用户角色动态控制菜单权限。
+-->
+<script setup>
+// 主界面脚本
+// - 读取用户角色，动态控制菜单项
+// - 提供登出功能
 <template>
   <div class="app-container">
     <header class="app-header">

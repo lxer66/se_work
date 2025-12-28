@@ -286,6 +286,7 @@ init_temp = {}   # 房间内初始温度列表
 last_target_temp = {}  # 保存每个房间上次设置的目标温度
 last_speed = {}  # 保存每个房间上次设置的风速
 accumulated_bill = {}  # 保存每个房间的累积费用（不随关机清零）
+current_on_start_cost = {}  # 记录每个房间本次开机时的累计费用（用于前端当前阶段费用计算）
 last_step_temp = {}  # 保存每个房间上一个时间步的温度
 last_step_state = {}  # 保存每个房间上一个时间步的运行状态(running/waiting/free)
 
@@ -354,11 +355,8 @@ def _clear_segment(room_number_str: str):
     segment_start_cost.pop(room_number_str, None)
     segment_speed.pop(room_number_str, None)
     segment_target_temp.pop(room_number_str, None)
-    # 段结束时立即将当前阶段费用归零（前端实时显示）
-    for user_name, cache_item in schedule_cache.served_clients.items():
-        if hasattr(cache_item, 'room_number') and str(cache_item.room_number) == str(room_number_str):
-            schedule_cache.update_current_segment_cost(user_name, 0.0)
-            break
+    # 注意：不在此处清零 current_segment_cost。
+    # current_segment_cost 改为以一次开机->关机为一个阶段，由下一次开机时清零。
 
 
 async def flush_pending_segment_records():
@@ -688,20 +686,13 @@ async def update_schedule_cache():
         if room_str in room_service_time_total:
             total_seconds = int(room_service_time_total[room_str]) * 10
 
-        # 2. 计算当前服务段（阶段）费用：
-        # 若该房间存在 segment_start_cost（已记录起始累计费用），则阶段费 = cumulative - start_cost
-        # 若 start_cost 为 None 且 segment_start_time 存在（本步刚开始段），则按实现与详单一致视为 0
-        current_segment_cost = 0.0
-        start_cost = None
-        if room_str in segment_start_cost:
-            start_cost = segment_start_cost.get(room_str)
+        # 2. 计算当前费用：每次开关机为一个阶段（按测试脚本定义），
+        # 使用 current_on_start_cost 记录开机时的累计费用：
+        # - 若未记录（从未开机），显示 0
+        # - 若记录存在，显示 当前累计 - 开机时累计（关机后仍保留该值，直到下次开机覆盖）
+        start_cost = current_on_start_cost.get(room_str)
         if start_cost is None:
-            # 如果段已经开始但 start_cost 尚未在 flush 中补齐，阶段费用视为 0
-            if room_str in segment_start_time:
-                current_segment_cost = 0.0
-            else:
-                # 没有段的情况下阶段费用为0
-                current_segment_cost = 0.0
+            current_segment_cost = 0.0
         else:
             current_segment_cost = round(max(0.0, float(cumulative_cost - float(start_cost))), 2)
 
@@ -786,6 +777,12 @@ async def handle_task_queue():
                     # 立即更新缓存中的开关状态，确保前端能立即看到变化
                     if user:
                         schedule_cache.update_is_on(user.name, True)
+                        # 每次开机视为新阶段：记录本次开机时的累计费用，并立即将前端当前阶段费用清零
+                        try:
+                            current_on_start_cost[str(room_number)] = float(accumulated_bill.get(str(room_number), 0.0))
+                        except Exception:
+                            current_on_start_cost[str(room_number)] = 0.0
+                        schedule_cache.update_current_segment_cost(user.name, 0.0)
                     
                     # 开机时创建详单记录
                     # 开机不产生“服务段”详单（仅在提供服务并发生状态变化时写入）
